@@ -10,7 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/fake"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/fake"
 )
 
 const dbTestHostID = "aaaaaaaa-0000-0000-0000-000000000001"

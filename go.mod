@@ -1,4 +1,4 @@
-module github.com/devopsteamio/terraform-provider-cloudops
+module github.com/cloud-ops-io/terraform-provider-cloudops
 
 go 1.26.5
 

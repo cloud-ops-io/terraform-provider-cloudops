@@ -15,7 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/client"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/client"
 )
 
 // Ensure CloudOpsProvider satisfies various provider interfaces.

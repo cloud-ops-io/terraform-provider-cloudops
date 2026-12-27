@@ -13,7 +13,7 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/fake"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/fake"
 )
 
 func main() {

@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/fake"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/fake"
 )
 
 // secfwPathParts splits a request path into segments. The fake dispatches

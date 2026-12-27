@@ -3,7 +3,7 @@
 # With dev_overrides, `terraform init` is not needed (and will warn).
 provider_installation {
   dev_overrides {
-    "cloud-ops.io/cloud-ops/cloudops" = "PATH_TO/terraform-provider" # directory containing the built binary
+    "registry.terraform.io/cloud-ops-io/cloudops" = "PATH_TO/terraform-provider" # directory containing the built binary
   }
   direct {}
 }

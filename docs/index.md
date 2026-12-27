@@ -13,17 +13,20 @@ servers your organization lists on the CloudOps marketplace, with Terraform.
 
 ## Installation
 
-The provider is private, so it is installed into Terraform's filesystem mirror rather than
-pulled from a public registry. Run once per machine:
+The provider is on the public Terraform Registry as `cloud-ops-io/cloudops`. Declare it in
+`required_providers` (see the example below) and `terraform init` downloads it and verifies
+its signature. There is nothing to install by hand.
+
+### Moving from `cloud-ops.io/cloud-ops/cloudops`
+
+Earlier releases were installed under the address `cloud-ops.io/cloud-ops/cloudops`. It is the
+same provider, so moving is a `source` change. Set `source = "cloud-ops-io/cloudops"`, then
+move existing state and re-initialise:
 
 ```sh
-export CLOUDOPS_TF_TOKEN=<gitlab pat with read_api>
-terraform-provider/scripts/install.sh          # or scripts/install.ps1 on Windows
+terraform state replace-provider cloud-ops.io/cloud-ops/cloudops cloud-ops-io/cloudops
+terraform init -upgrade
 ```
-
-The script verifies the release checksum before installing. After that `terraform init`
-resolves `cloudops` by version like any other provider — no `dev_overrides` required. Details
-and caveats: [DISTRIBUTION.md](../../docs/features/terraform-provider/DISTRIBUTION.md).
 
 ## Example Usage
 
@@ -31,8 +34,8 @@ and caveats: [DISTRIBUTION.md](../../docs/features/terraform-provider/DISTRIBUTI
 terraform {
   required_providers {
     cloudops = {
-      source  = "cloud-ops.io/cloud-ops/cloudops"
-      version = "~> 0.1"
+      source  = "cloud-ops-io/cloudops"
+      version = "~> 0.4"
     }
   }
 }

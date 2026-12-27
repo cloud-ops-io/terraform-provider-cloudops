@@ -63,8 +63,7 @@ data "cloudops_kubernetes_kubeconfig" "prod" {
   - `server_id` (Required, String) — Server UUID.
   - `role` (Required, String) — `control_plane` or `worker`.
 
-  At least one node of each role is required. **Changing the node set forces replacement** — the
-  backend's worker-scaling API (`POST /scale`) is not yet mapped by the provider.
+  At least one node of each role is required. See [Changing the servers](#changing-the-servers).
 - `description` (Optional, String) — Free-form description.
 - `kubernetes_version` (Optional, String) — Kubernetes version (server default `v1.34.3`).
   The leading `v` is required (`v<major>.<minor>.<patch>`, validated at plan time) — the
@@ -97,7 +96,7 @@ data "cloudops_kubernetes_kubeconfig" "prod" {
   Preflight *errors* always abort. Provider-side flag, never stored by the API.
 - `deploy_timeout_minutes` (Optional, Number) — Wait budget for the deploy to reach `running`.
   Default `60`.
-- `update_timeout_minutes` (Optional, Number) — Wait budget for async reconfigure/upgrade runs.
+- `update_timeout_minutes` (Optional, Number) — Wait budget for each async reconfigure, worker or upgrade run.
   Default `60`.
 - `destroy_timeout_minutes` (Optional, Number) — Wait budget for the kubespray teardown.
   Default `45`.
@@ -105,6 +104,8 @@ data "cloudops_kubernetes_kubeconfig" "prod" {
 ## Attribute Reference
 
 - `id` (String) — Cluster UUID.
+- `current_nodes` (Set of Object) — The servers in the cluster now (`server_id`, `role`), with those
+  added outside Terraform.
 - `tenant_id` (String) — Owning tenant.
 - `status` (String) — `pending`, `provisioning`, `running`, `failed`, `reconfiguring`,
   `upgrading`, `scaling`, `destroying`, or `destroyed`.
@@ -112,6 +113,21 @@ data "cloudops_kubernetes_kubeconfig" "prod" {
 - `is_imported` (Bool) — Whether the cluster was imported rather than deployed by the platform.
 - `deploy_started_at` / `deploy_finished_at` (String) — Deploy window timestamps (RFC 3339).
 - `created_at` / `updated_at` (String) — Record timestamps (RFC 3339).
+
+## Changing the servers
+
+- **Workers** are added and removed in place, new ones first. This works for a server that is a
+  worker and nothing else. Removing one from `nodes` takes it out of the cluster and **resets
+  Kubernetes on that server**.
+- **Any other change is refused at plan time**: another control-plane server, or another role for a
+  server. The cluster is never replaced for it. For a new cluster, destroy this one first.
+- **Workers added outside Terraform** (in the console, or by an agent) are left alone. They show in
+  `current_nodes`. To manage one here, add it to `nodes`; nothing happens to the server.
+- **A worker removed outside Terraform** but still in `nodes` is added again by the next apply.
+- **After an import, or an upgrade from a provider version that replaced the cluster**, a worker that
+  is in the cluster but not in `nodes` is not removed. The plan warns about it.
+- If a worker did not finish joining, the apply fails. Remove it from the cluster in the console,
+  then apply again.
 
 ## Import
 
@@ -129,8 +145,7 @@ immutable) — omit it for imported clusters.
 - Deploys are asynchronous and slow (kubespray); the provider polls until `running`. On timeout
   or deploy failure the record stays in state so you can retry (`terraform apply` re-runs deploy
   from `failed`) or destroy it.
-- Worker scaling via `POST /api/kubernetes/{id}/scale` is not yet supported — any node-set change
-  forces cluster replacement.
+- Workers can be changed only while the cluster is `running`.
 - The API token must belong to an org **member** (or higher) for all lifecycle operations.
 - Most lifecycle routes return 503 until the tenant's automation backend (the `runner` module)
   is ready.

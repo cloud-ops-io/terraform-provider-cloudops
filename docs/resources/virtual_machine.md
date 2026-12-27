@@ -65,12 +65,14 @@ output "app1_ip" {
 ## Argument Reference
 
 - `name` (String, Required) VM name — single-label RFC1123 hostname, unique
-  per tenant.
+  per tenant. It is also the machine's name on its host, so the API refuses to
+  change it on an existing VM.
 - `user` (String, Required) Login user created by cloud-init (SSH key injected
   for it).
-- `host_server_id` (String, Required, **Forces replacement**) ID of the
-  bare-metal `cloudops_server` to run on. Must be a managed bare metal in the
-  tenant.
+- `host_server_id` (String, Required, **Forces replacement** when you change
+  it) ID of the bare-metal `cloudops_server` to run on. Must be a managed bare
+  metal in the tenant. A move or an HA restart by the platform does not change
+  it, see [Moved VMs](#moved-vms).
 - `os_image` (String, Required) OS image name on the host (safe filename, no
   slashes) — see `cloudops_os_image` / `data.cloudops_os_images` for the
   catalog. Changing it after creation updates the record only — it does NOT
@@ -112,10 +114,28 @@ output "app1_ip" {
 - `tenant_id` (String) Owning tenant.
 - `status` (String) VM status: `provisioning` → `running` | `failed`;
   `destroying` during delete. Server-driven.
+- `current_host_server_id` (String) Host the VM runs on now.
 - `nebula_ip` (String) Overlay (Nebula mesh) IP, once enrolled.
 - `nebula_enrolled` (Bool) Whether the VM is enrolled in the Nebula mesh.
 - `created_at` (String) Creation timestamp.
 - `updated_at` (String) Last update timestamp.
+
+## Moved VMs
+
+`host_server_id` is the host **your configuration asked for**. When the platform
+moves the VM or HA restarts it on another host, `current_host_server_id` changes
+and `host_server_id` does not, so the plan stays empty. Setting `host_server_id`
+to the current host updates the state only. Any other host forces replacement:
+**the VM is destroyed and built again.** To move a VM and keep it, move it in the
+console first.
+
+**After an import, or an upgrade from a provider version without
+`current_host_server_id`**, the provider does not know which host the
+configuration asked for before. Until the first apply that creates or updates the
+VM, a different host in the configuration is written to the state with the
+warning "Host not changed", and nothing is replaced for it. To rebuild it on the
+configured host on purpose, use
+`terraform apply -replace=cloudops_virtual_machine.app1`.
 
 ## Import
 

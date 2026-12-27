@@ -5,7 +5,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/fake"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/fake"
 )
 
 func TestAccEdgeSSLCertificatesDataSource(t *testing.T) {

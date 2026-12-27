@@ -25,7 +25,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/client"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/client"
 )
 
 var (
@@ -113,24 +113,26 @@ type dbInstanceResourceModel struct {
 	BackupCredentialsWOVersion types.Int64  `tfsdk:"backup_credentials_wo_version"`
 	BackupCredentialsSet       types.Bool   `tfsdk:"backup_credentials_set"`
 
-	TenantID              types.String `tfsdk:"tenant_id"`
-	Category              types.String `tfsdk:"category"`
-	Status                types.String `tfsdk:"status"`
-	StatusMessage         types.String `tfsdk:"status_message"`
-	VCPUs                 types.Int64  `tfsdk:"vcpus"`
-	RAMMB                 types.Int64  `tfsdk:"ram_mb"`
-	AllocatedStorageGB    types.Int64  `tfsdk:"allocated_storage_gb"`
-	StorageType           types.String `tfsdk:"storage_type"`
-	HostServerName        types.String `tfsdk:"host_server_name"`
-	StandbyHostServerName types.String `tfsdk:"standby_host_server_name"`
-	EndpointHost          types.String `tfsdk:"endpoint_host"`
-	Port                  types.Int64  `tfsdk:"port"`
-	ReplicaCount          types.Int64  `tfsdk:"replica_count"`
-	SourceInstanceID      types.String `tfsdk:"source_instance_id"`
-	BackupRetentionDays   types.Int64  `tfsdk:"backup_retention_days"`
-	DatabasesCount        types.Int64  `tfsdk:"databases_count"`
-	CreatedAt             types.String `tfsdk:"created_at"`
-	UpdatedAt             types.String `tfsdk:"updated_at"`
+	TenantID                   types.String `tfsdk:"tenant_id"`
+	Category                   types.String `tfsdk:"category"`
+	Status                     types.String `tfsdk:"status"`
+	StatusMessage              types.String `tfsdk:"status_message"`
+	VCPUs                      types.Int64  `tfsdk:"vcpus"`
+	RAMMB                      types.Int64  `tfsdk:"ram_mb"`
+	AllocatedStorageGB         types.Int64  `tfsdk:"allocated_storage_gb"`
+	StorageType                types.String `tfsdk:"storage_type"`
+	CurrentHostServerID        types.String `tfsdk:"current_host_server_id"`
+	CurrentStandbyHostServerID types.String `tfsdk:"current_standby_host_server_id"`
+	HostServerName             types.String `tfsdk:"host_server_name"`
+	StandbyHostServerName      types.String `tfsdk:"standby_host_server_name"`
+	EndpointHost               types.String `tfsdk:"endpoint_host"`
+	Port                       types.Int64  `tfsdk:"port"`
+	ReplicaCount               types.Int64  `tfsdk:"replica_count"`
+	SourceInstanceID           types.String `tfsdk:"source_instance_id"`
+	BackupRetentionDays        types.Int64  `tfsdk:"backup_retention_days"`
+	DatabasesCount             types.Int64  `tfsdk:"databases_count"`
+	CreatedAt                  types.String `tfsdk:"created_at"`
+	UpdatedAt                  types.String `tfsdk:"updated_at"`
 }
 
 func (r *DBInstanceResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -309,20 +311,25 @@ func (r *DBInstanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"host_server_id": schema.StringAttribute{
 				MarkdownDescription: "Server (bare metal or VM) to place the engine on. Omit for " +
 					"auto-placement — the chosen server id is persisted back into this attribute. " +
-					"Must be a fully `managed` server. Forces replacement when changed.",
+					"Must be a fully `managed` server. Forces replacement when you change it. A failover or " +
+					"switchover does not change it: `current_host_server_id` says where the primary runs now, " +
+					"and setting this to that server updates the state only.",
 				Optional: true,
 				Computed: true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplaceIfConfigured(),
 					stringplanmodifier.UseStateForUnknown(),
+					replaceWhenHostReconfigured(path.Root("current_host_server_id")),
 				},
 			},
 			"standby_host_server_id": schema.StringAttribute{
 				MarkdownDescription: "Placement for the HA standby. Only meaningful with `multi_az = true` " +
 					"(required by this provider; the API would silently drop it otherwise). Must differ " +
-					"from `host_server_id`. Forces replacement.",
-				Optional:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+					"from `host_server_id`. Forces replacement when you change it. A failover, a switchover or " +
+					"a rebuilt standby does not change it: see `current_standby_host_server_id`.",
+				Optional: true,
+				PlanModifiers: []planmodifier.String{
+					replaceWhenHostReconfigured(path.Root("current_standby_host_server_id")),
+				},
 			},
 			"network_id": schema.StringAttribute{
 				MarkdownDescription: "Network pointer. Currently decorative server-side (not validated " +
@@ -349,8 +356,8 @@ func (r *DBInstanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.RequiresReplace()},
 			},
 			"multi_az": schema.BoolAttribute{
-				MarkdownDescription: "Provision a streaming hot standby (async replica, no auto-failover). " +
-					"PostgreSQL only. Defaults to `false`. Forces replacement.",
+				MarkdownDescription: "Provision a streaming hot standby (async replica). A failover or switchover " +
+					"swaps the two servers without a change to this configuration. PostgreSQL only. Defaults to `false`. Forces replacement.",
 				Optional:      true,
 				Computed:      true,
 				Default:       booldefault.StaticBool(false),
@@ -493,12 +500,22 @@ func (r *DBInstanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				MarkdownDescription: "Media type (mirrors `storage.storage_type`).",
 				Computed:            true,
 			},
+			"current_host_server_id": schema.StringAttribute{
+				MarkdownDescription: "Server the primary runs on now. Differs from `host_server_id` after a " +
+					"failover or switchover.",
+				Computed: true,
+			},
+			"current_standby_host_server_id": schema.StringAttribute{
+				MarkdownDescription: "Server the standby runs on now (multi-AZ only). Null while there is none, " +
+					"for example right after a failover.",
+				Computed: true,
+			},
 			"host_server_name": schema.StringAttribute{
-				MarkdownDescription: "Name of the placement server.",
+				MarkdownDescription: "Name of the server the primary runs on now.",
 				Computed:            true,
 			},
 			"standby_host_server_name": schema.StringAttribute{
-				MarkdownDescription: "Name of the standby server (multi-AZ only).",
+				MarkdownDescription: "Name of the server the standby runs on now (multi-AZ only).",
 				Computed:            true,
 			},
 			"endpoint_host": schema.StringAttribute{
@@ -650,6 +667,7 @@ func (r *DBInstanceResource) Create(ctx context.Context, req resource.CreateRequ
 	// Persist state immediately so a failed/timed-out wait doesn't orphan the
 	// instance — Terraform can then refresh, taint, or destroy it.
 	resp.Diagnostics.Append(dbInstanceSetState(ctx, &plan, created)...)
+	resp.Diagnostics.Append(markPlacement(ctx, resp.Private)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -712,6 +730,9 @@ func (r *DBInstanceResource) Read(ctx context.Context, req resource.ReadRequest,
 		}
 		resp.Diagnostics.AddError("Failed to read database instance", err.Error())
 		return
+	}
+	if state.Name.IsNull() { // an import: only the id is known
+		state.StandbyHostServerID = dbStringOrNull(inst.StandbyHostServerID)
 	}
 	resp.Diagnostics.Append(dbInstanceSetState(ctx, &state, inst)...)
 	if resp.Diagnostics.HasError() {
@@ -781,6 +802,7 @@ func (r *DBInstanceResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 	resp.Diagnostics.Append(dbInstanceSetState(ctx, &plan, inst)...)
+	resp.Diagnostics.Append(markPlacement(ctx, resp.Private)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -916,8 +938,13 @@ func dbInstanceSetState(ctx context.Context, m *dbInstanceResourceModel, inst *c
 	m.BackupSecretAccessKeyWO = types.StringNull()
 	m.BackupSessionTokenWO = types.StringNull()
 	m.BackupCredentialsSet = types.BoolValue(inst.BackupCredentialsSet)
-	m.HostServerID = dbStringOrNull(inst.HostServerID)
-	m.StandbyHostServerID = dbStringOrNull(inst.StandbyHostServerID)
+	// The host attributes keep what the config asked for (see host_placement.go):
+	// only an auto-placed or imported instance takes the platform's answer.
+	if m.HostServerID.IsNull() || m.HostServerID.IsUnknown() {
+		m.HostServerID = dbStringOrNull(inst.HostServerID)
+	}
+	m.CurrentHostServerID = dbStringOrNull(inst.HostServerID)
+	m.CurrentStandbyHostServerID = dbStringOrNull(inst.StandbyHostServerID)
 	m.NetworkID = dbStringOrNull(inst.NetworkID)
 	sgs := inst.SecurityGroupIDs
 	if sgs == nil {

@@ -48,3 +48,30 @@ func WaitFor(ctx context.Context, timeout, interval time.Duration, what string, 
 		}
 	}
 }
+
+// deleteTimeout bounds the wait for a host-side delete.
+const deleteTimeout = 30 * time.Minute
+
+// waitGone polls until get answers "not found". Storage deletes return 204 while
+// the record stays, "deleting", until the host confirmed; one that failed keeps
+// the record with status failedStatus and a message.
+func waitGone(ctx context.Context, what, failedStatus string, get func(ctx context.Context) (status string, message *string, err error)) error {
+	return WaitFor(ctx, deleteTimeout, 5*time.Second, what+" to be deleted",
+		func(ctx context.Context) (WaitState, error) {
+			status, message, err := get(ctx)
+			if IsGone(err) {
+				return WaitState{Done: true}, nil
+			}
+			if err != nil {
+				return WaitState{}, err
+			}
+			if status == failedStatus {
+				detail := "no reason was given"
+				if message != nil {
+					detail = *message
+				}
+				return WaitState{Status: status}, fmt.Errorf("%s was not deleted: %s", what, detail)
+			}
+			return WaitState{Status: status}, nil
+		})
+}

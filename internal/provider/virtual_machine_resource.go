@@ -14,7 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/client"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/client"
 )
 
 var (
@@ -61,12 +61,13 @@ type VirtualMachineResourceModel struct {
 	DeleteTimeoutMinutes types.Int64 `tfsdk:"delete_timeout_minutes"`
 
 	// Computed.
-	TenantID       types.String `tfsdk:"tenant_id"`
-	Status         types.String `tfsdk:"status"`
-	NebulaIP       types.String `tfsdk:"nebula_ip"`
-	NebulaEnrolled types.Bool   `tfsdk:"nebula_enrolled"`
-	CreatedAt      types.String `tfsdk:"created_at"`
-	UpdatedAt      types.String `tfsdk:"updated_at"`
+	CurrentHostServerID types.String `tfsdk:"current_host_server_id"`
+	TenantID            types.String `tfsdk:"tenant_id"`
+	Status              types.String `tfsdk:"status"`
+	NebulaIP            types.String `tfsdk:"nebula_ip"`
+	NebulaEnrolled      types.Bool   `tfsdk:"nebula_enrolled"`
+	CreatedAt           types.String `tfsdk:"created_at"`
+	UpdatedAt           types.String `tfsdk:"updated_at"`
 }
 
 func (r *VirtualMachineResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -90,8 +91,9 @@ func (r *VirtualMachineResource) Schema(_ context.Context, _ resource.SchemaRequ
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"name": schema.StringAttribute{
-				MarkdownDescription: "VM name — single-label RFC1123 hostname, unique per tenant.",
-				Required:            true,
+				MarkdownDescription: "VM name — single-label RFC1123 hostname, unique per tenant. " +
+					"It is also the machine's name on its host, so the API refuses to change it on an existing VM.",
+				Required: true,
 			},
 			"user": schema.StringAttribute{
 				MarkdownDescription: "Login user created by cloud-init (SSH key injected for it).",
@@ -99,9 +101,14 @@ func (r *VirtualMachineResource) Schema(_ context.Context, _ resource.SchemaRequ
 			},
 			"host_server_id": schema.StringAttribute{
 				MarkdownDescription: "ID of the bare-metal `cloudops_server` to run on. Must be a managed " +
-					"bare metal in the tenant. Changing it forces replacement.",
-				Required:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+					"bare metal in the tenant. Changing it forces replacement: the VM is destroyed and built " +
+					"again. A move or an HA restart by the platform does not change it: " +
+					"`current_host_server_id` says where the VM runs now. After moving a VM in the console, " +
+					"set this to that host; that updates the state only.",
+				Required: true,
+				PlanModifiers: []planmodifier.String{
+					replaceWhenHostReconfigured(path.Root("current_host_server_id")),
+				},
 			},
 			"os_image": schema.StringAttribute{
 				MarkdownDescription: "OS image name on the host (safe filename, no slashes). Changing it " +
@@ -179,6 +186,11 @@ func (r *VirtualMachineResource) Schema(_ context.Context, _ resource.SchemaRequ
 				MarkdownDescription: "How long to wait for the asynchronous destroy (virsh undefine on " +
 					"the host) to finish, in minutes. Defaults to `15`.",
 				Optional: true,
+			},
+			"current_host_server_id": schema.StringAttribute{
+				MarkdownDescription: "Host the VM runs on now. Differs from `host_server_id` after the platform " +
+					"moved it.",
+				Computed: true,
 			},
 			"tenant_id": schema.StringAttribute{
 				MarkdownDescription: "Owning tenant.",
@@ -272,6 +284,7 @@ func (r *VirtualMachineResource) Create(ctx context.Context, req resource.Create
 
 	// Persist state immediately: from here on failures taint rather than leak.
 	computeApplyVMToModel(&plan, created)
+	resp.Diagnostics.Append(markPlacement(ctx, resp.Private)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -388,6 +401,7 @@ func (r *VirtualMachineResource) Update(ctx context.Context, req resource.Update
 	}
 
 	computeApplyVMToModel(&plan, server)
+	resp.Diagnostics.Append(markPlacement(ctx, resp.Private)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -424,7 +438,11 @@ func computeApplyVMToModel(m *VirtualMachineResourceModel, s *client.Server) {
 	m.ID = types.StringValue(s.ID)
 	m.Name = types.StringValue(s.Name)
 	m.User = types.StringValue(s.User)
-	m.HostServerID = stringOrNull(s.HostServerID)
+	// The host the config asked for stays (see host_placement.go).
+	if m.HostServerID.IsNull() || m.HostServerID.IsUnknown() {
+		m.HostServerID = stringOrNull(s.HostServerID)
+	}
+	m.CurrentHostServerID = stringOrNull(s.HostServerID)
 	m.OsImage = stringOrNull(s.OsImage)
 	m.SSHKeyID = stringOrNull(s.SSHKeyID)
 	m.Ipv4 = stringOrNull(s.Ipv4)

@@ -19,7 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/client"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/client"
 )
 
 var (
@@ -80,9 +80,8 @@ func (r *StoragePoolResource) Schema(_ context.Context, _ resource.SchemaRequest
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A ZFS storage pool built from whole disks on a managed bare-metal server. " +
 			"Provisioning is asynchronous: the resource waits until the pool reaches `active` " +
-			"(or fails). Deletion is **synchronous row removal** — the API deletes the pool record " +
-			"immediately while the host-side `zpool destroy` + disk wipe playbook runs best-effort in " +
-			"the background, so `terraform destroy` can return before the disks are actually cleaned.",
+			"(or fails). Destroy waits until the host confirmed `zpool destroy` and the disk wipe, " +
+			"and reports the reason when they failed.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				MarkdownDescription: "Pool identifier (UUID).",

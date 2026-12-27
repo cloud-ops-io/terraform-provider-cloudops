@@ -11,8 +11,9 @@ An S3 bucket inside a `cloudops_object_store`. The parent store must be `active`
 
 ~> `versioning_enabled` and `public_read` are **declarative intent** recorded in
 the platform's metadata: they are not yet enforced on the SeaweedFS data plane
-(Phase 1). The live S3 bucket create/delete calls are best-effort — a data-plane
-outage does not fail the API call. `lifecycle_rules` ARE applied on the store (see
+(Phase 1). The bucket is created on the store in the background, so a data-plane
+outage does not fail the create. A destroy DOES need the store: it fails while the
+bucket holds anything or the store cannot be asked. `lifecycle_rules` ARE applied on the store (see
 below).
 
 ## Example Usage
@@ -94,12 +95,13 @@ which is what the CloudOps console's configuration export writes.
   update. If the follow-up fails (for example the store has not created the bucket
   yet, or is unreachable — the API answers 503 and saves nothing), the bucket is kept
   in state (without rules) and the apply errors, so the next apply converges.
-- **Buckets must be emptied before deletion.** The API refuses to delete a bucket
-  while `object_count` is non-zero; `terraform destroy` fails until the objects are
-  removed out-of-band.
+- **Buckets must be emptied before deletion.** The API asks the store and refuses to
+  delete a bucket that still holds objects, object versions or unfinished uploads, or
+  when the store does not answer; `terraform destroy` fails until they are removed
+  out-of-band.
 - **Intent vs. enforcement (Phase 1).** `versioning_enabled` and `public_read` are
-  recorded but not enforced on the SeaweedFS data plane yet, and the live S3-bucket
-  create/delete calls are best-effort. `lifecycle_rules` are enforced (filer TTL on
+  recorded but not enforced on the SeaweedFS data plane yet, and the bucket
+  is created on the store in the background. `lifecycle_rules` are enforced (filer TTL on
   SeaweedFS 3.71, stamped on each object at write time).
 - `quota_bytes` can never be cleared back to null once set; the provider rejects the
   attempt.

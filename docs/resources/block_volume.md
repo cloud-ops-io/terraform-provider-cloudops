@@ -123,9 +123,8 @@ the API.
   description directly, so the provider clears it by sending an empty string,
   which the API normalizes back to null. Never set `description = ""` yourself —
   omit the attribute instead.
-- **Delete is synchronous but guarded.** Deletion requires the volume to be in
-  `available` or `error` status (400 while transitional). An attached volume is
-  auto-detached first, and the host-side `zfs destroy` is launched best-effort in
-  the same request — the row is gone (204) before the zvol necessarily is.
+- **Delete is guarded, and waits for the host.** Deletion requires the volume to be in
+  `available` or `error`. An attached volume is auto-detached first. Destroy returns
+  once the host confirmed `zfs destroy`, and reports the reason when it failed.
 - Timeouts: this resource uses `create_timeout_minutes` instead of a `timeouts`
   block.

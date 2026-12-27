@@ -118,16 +118,24 @@ func (c *Client) UpdateStoragePool(ctx context.Context, id string, in StoragePoo
 	return &out, nil
 }
 
-// DeleteStoragePool destroys a pool. The row vanishes synchronously (204)
-// while the host-side zpool destroy + wipefs playbook runs best-effort in the
-// background. Refuses (400) while transitional or when the pool still holds
+// DeleteStoragePool destroys a pool and returns once the host confirmed and the
+// row is gone. Refuses (400) while transitional or when the pool still holds
 // volumes and force is false; force=true also deletes the volume rows.
 func (c *Client) DeleteStoragePool(ctx context.Context, id string, force bool) error {
 	var q url.Values
 	if force {
 		q = url.Values{"force": []string{"true"}}
 	}
-	return c.Do(ctx, http.MethodDelete, "/api/block-storage/pools/"+id, q, nil, nil)
+	if err := c.Do(ctx, http.MethodDelete, "/api/block-storage/pools/"+id, q, nil, nil); err != nil {
+		return err
+	}
+	return waitGone(ctx, "storage pool "+id, "failed", func(ctx context.Context) (string, *string, error) {
+		p, err := c.GetStoragePool(ctx, id)
+		if err != nil {
+			return "", nil, err
+		}
+		return p.Status, p.StatusMessage, nil
+	})
 }
 
 // ListStoragePools returns every pool (unpaginated).
@@ -254,11 +262,20 @@ func (c *Client) UpdateBlockVolume(ctx context.Context, id string, in BlockVolum
 	return &out, nil
 }
 
-// DeleteBlockVolume deletes synchronously (204). Requires status available or
-// error (400 while transitional); auto-detaches first; the host-side zfs
-// destroy is launched best-effort in the same request.
+// DeleteBlockVolume requires status available or error (400 while
+// transitional), auto-detaches first, and returns once the host confirmed and
+// the row is gone: a pool cannot be deleted before that.
 func (c *Client) DeleteBlockVolume(ctx context.Context, id string) error {
-	return c.Do(ctx, http.MethodDelete, "/api/block-storage/volumes/"+id, nil, nil, nil)
+	if err := c.Do(ctx, http.MethodDelete, "/api/block-storage/volumes/"+id, nil, nil, nil); err != nil {
+		return err
+	}
+	return waitGone(ctx, "block volume "+id, "error", func(ctx context.Context) (string, *string, error) {
+		v, err := c.GetBlockVolume(ctx, id)
+		if err != nil {
+			return "", nil, err
+		}
+		return v.Status, v.StatusMessage, nil
+	})
 }
 
 // ListBlockVolumes returns volumes, optionally filtered by pool.

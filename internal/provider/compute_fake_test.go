@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/fake"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/fake"
 )
 
 // computeBMCStore holds the write-only BMC credentials the fake accepts,

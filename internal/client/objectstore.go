@@ -103,10 +103,19 @@ func (c *Client) UpdateObjectStore(ctx context.Context, id string, in ObjectStor
 }
 
 // DeleteObjectStore decommissions a cluster. wipeData=true (the API default)
-// destroys the on-disk data on every managed node.
+// destroys the on-disk data on every managed node. Returns once the store is gone.
 func (c *Client) DeleteObjectStore(ctx context.Context, id string, wipeData bool) error {
 	q := url.Values{"wipe_data": []string{strconv.FormatBool(wipeData)}}
-	return c.Do(ctx, http.MethodDelete, "/api/object-stores/"+id, q, nil, nil)
+	if err := c.Do(ctx, http.MethodDelete, "/api/object-stores/"+id, q, nil, nil); err != nil {
+		return err
+	}
+	return waitGone(ctx, "object store "+id, "failed", func(ctx context.Context) (string, *string, error) {
+		s, err := c.GetObjectStore(ctx, id)
+		if err != nil {
+			return "", nil, err
+		}
+		return s.Status, s.StatusMessage, nil
+	})
 }
 
 // ---------------------------------------------------------------------------

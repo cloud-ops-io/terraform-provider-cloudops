@@ -189,6 +189,29 @@ func (c *Client) UpgradeKubernetesCluster(ctx context.Context, id, version strin
 	return &out, nil
 }
 
+// AddKubernetesWorkers starts adding servers as workers. Async: the cluster goes
+// to "scaling" and back to "running", also when it failed (see the node status).
+func (c *Client) AddKubernetesWorkers(ctx context.Context, id string, serverIDs []string) (*KubernetesCluster, error) {
+	nodes := make([]ClusterNodeCreate, 0, len(serverIDs))
+	for _, s := range serverIDs {
+		nodes = append(nodes, ClusterNodeCreate{ServerID: s, Role: "worker"})
+	}
+	return c.scaleKubernetesCluster(ctx, id, map[string]any{"action": "add", "nodes": nodes})
+}
+
+// RemoveKubernetesNodes starts removing workers, by node id. Async like the add.
+func (c *Client) RemoveKubernetesNodes(ctx context.Context, id string, nodeIDs []string) (*KubernetesCluster, error) {
+	return c.scaleKubernetesCluster(ctx, id, map[string]any{"action": "remove", "node_ids": nodeIDs})
+}
+
+func (c *Client) scaleKubernetesCluster(ctx context.Context, id string, in map[string]any) (*KubernetesCluster, error) {
+	var out KubernetesCluster
+	if err := c.Do(ctx, http.MethodPost, "/api/kubernetes/"+id+"/scale", nil, in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // DeployKubernetesCluster starts an async kubespray deploy (only from status
 // "pending" or "failed"). force bypasses preflight warnings (409 without it).
 // Returns immediately with the cluster in "provisioning" — poll until

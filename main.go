@@ -1,8 +1,8 @@
 // terraform-provider-cloudops — Terraform provider for the Cloud-Ops tenant platform.
 //
 // Serves the provider over the Terraform plugin protocol (v6). The provider
-// address must match what consumers put in required_providers; for this
-// private provider that is cloud-ops.io/cloud-ops/cloudops.
+// address must match what consumers put in required_providers; this provider
+// is on the public Terraform Registry as cloud-ops-io/cloudops.
 package main
 
 import (
@@ -12,7 +12,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/provider"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/provider"
 )
 
 // version is set by the linker at release time (-ldflags "-X main.version=v0.1.0").
@@ -24,7 +24,7 @@ func main() {
 	flag.Parse()
 
 	err := providerserver.Serve(context.Background(), provider.New(version), providerserver.ServeOpts{
-		Address: "cloud-ops.io/cloud-ops/cloudops",
+		Address: "registry.terraform.io/cloud-ops-io/cloudops",
 		Debug:   debug,
 	})
 	if err != nil {

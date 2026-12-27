@@ -6,7 +6,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/fake"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/fake"
 )
 
 const k8sObserveKubeconfig = "apiVersion: v1\nkind: Config\nclusters:\n- name: customer\n  cluster:\n    server: https://10.10.9.60:6443\n"

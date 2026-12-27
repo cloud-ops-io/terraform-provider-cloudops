@@ -90,12 +90,12 @@ resource "cloudops_db_instance" "ha" {
   * `region` — (Optional) The outside bucket's region. Default: taken from AWS, Wasabi and Backblaze endpoint names, otherwise `us-east-1`.
   * `path_style` — (Optional) Path-style addressing (`endpoint/bucket/key`) for the outside bucket; MinIO, Ceph and most self-hosted stores need it. Default `false`.
   * `retention_days` — (Optional) 0-3650, default `7`. Automated backups older than this are deleted (artifact first, then the record); `0` turns automated backups off. The newest good backup, and every manual or final backup, is never deleted automatically.
-* `host_server_id` — (Optional, forces replacement when changed) Placement server (bare metal or VM). Omit for auto-placement; the chosen server id is then persisted back into this attribute. Must be a fully `managed` server — imported servers are refused.
-* `standby_host_server_id` — (Optional, forces replacement) HA standby placement. Requires `multi_az = true` (enforced by the provider — the API would silently drop it otherwise) and must differ from `host_server_id`.
+* `host_server_id` — (Optional, forces replacement when you change it, [not on a failover](#failover-and-placement)) Placement server (bare metal or VM). Omit for auto-placement; the chosen server id is then persisted back into this attribute. Must be a fully `managed` server — imported servers are refused.
+* `standby_host_server_id` — (Optional, forces replacement when you change it, [not on a failover](#failover-and-placement)) HA standby placement. Requires `multi_az = true` (enforced by the provider — the API would silently drop it otherwise) and must differ from `host_server_id`.
 * `network_id` — (Optional, forces replacement) Network pointer. Currently decorative server-side (not validated or enforced).
 * `security_group_ids` — (Optional, forces replacement) Security group UUIDs. Validated to exist, but **not yet enforced** on the placement host's firewall.
 * `publicly_accessible` — (Optional, forces replacement) Default `false`. Binds the engine to `0.0.0.0` instead of localhost at provision time.
-* `multi_az` — (Optional, forces replacement) Default `false`. Provisions a real streaming hot standby (async replica, **no auto-failover**). PostgreSQL only. Requires `standby_host_server_id` (enforced by the provider at plan time — the API never picks a standby automatically, so `multi_az` alone would silently provision a single-node instance).
+* `multi_az` — (Optional, forces replacement) Default `false`. Provisions a real streaming hot standby (async replica); a failover or switchover [swaps the two servers](#failover-and-placement). PostgreSQL only. Requires `standby_host_server_id` (enforced by the provider at plan time — the API never picks a standby automatically, so `multi_az` alone would silently provision a single-node instance).
 * `master_username` — (Required, **forces replacement**) 1-63 chars, `^[a-zA-Z_][a-zA-Z0-9_]*$`.
 * `master_password` — (Required, **Sensitive**, **forces replacement**) 8-256 chars. Quotes, backticks, backslashes, and control characters are rejected. **Create-only**: the API has no password rotation endpoint, so any change replaces the instance. Never returned by the API.
 * `initial_database` — (Optional, forces replacement) Logical database created at provision time. SQL engines only (silently skipped for `redis`). Not returned by the API.
@@ -117,7 +117,8 @@ resource "cloudops_db_instance" "ha" {
 * `vcpus`, `ram_mb` — Derived from `instance_class`.
 * `allocated_storage_gb` — Mirrors `storage.size_gb`.
 * `storage_type` — Mirrors `storage.storage_type`.
-* `host_server_name`, `standby_host_server_name` — Names of the placement servers.
+* `current_host_server_id`, `current_standby_host_server_id` — Servers the primary and the standby run on **now**. The standby one is null while there is no standby, for example right after a failover.
+* `host_server_name`, `standby_host_server_name` — Names of the servers they run on now.
 * `endpoint_host` — Endpoint host once provisioned (null while creating). **Not a routable DNS name yet.**
 * `port` — Engine port (postgresql 5432, mysql/mariadb 3306, redis 6379). Not user-settable.
 * `replica_count` — 1 once the PostgreSQL HA standby is up, else 0.
@@ -126,6 +127,16 @@ resource "cloudops_db_instance" "ha" {
 * `backup_credentials_set` — Whether the API holds a key for the outside S3 bucket; backups to it are refused until it does.
 * `databases_count` — Number of logical databases on the instance.
 * `created_at`, `updated_at` — Timestamps.
+
+## Failover and placement
+
+`host_server_id` and `standby_host_server_id` are the servers **your configuration asked for**. A failover, a switchover or a rebuilt standby changes where the database runs, not these two, so it never plans a replacement. `current_host_server_id` and `current_standby_host_server_id` say where it runs now.
+
+* Leave the configuration as it is after a failover: the plan stays empty.
+* Or set the two attributes to the current servers: that updates the state only.
+* Any other server forces replacement, and the plan says so. **Replacing a database destroys its data.** Setting the two back to front while the database is not swapped counts as such a change.
+
+**After an import, or an upgrade from a provider version without `current_host_server_id`**, the provider does not know which servers the configuration asked for before. Until the first apply that creates or updates the instance, a different server in the configuration is written to the state with the warning "Host not changed", and nothing is replaced for it. To rebuild it on the configured server on purpose, use `terraform apply -replace=cloudops_db_instance.app`.
 
 ## Import
 

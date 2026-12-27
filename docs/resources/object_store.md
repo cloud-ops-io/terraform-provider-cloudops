@@ -143,7 +143,8 @@ Import notes:
   the store is accepted (before waiting for `active`).
 - **Destroy wipes data by default.** `wipe_data_on_destroy` defaults to `true`
   (matching the destructive API default): every managed node's on-disk data is
-  destroyed with the cluster.
+  destroyed with the cluster. Destroy waits until every node confirmed, and reports
+  the node that failed; the store stays (`failed`) and the next destroy tries again.
 - **Growth is not modeled.** The cluster can only grow via the API's add-node action
   (no Terraform support yet); any `node_configs` change forces replacement.
 - **Backend quirk:** only the *first* `zfs`-mode node's `zfs_disks` are honored by the

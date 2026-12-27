@@ -117,10 +117,9 @@ touching the pool.
   `status_message`.
 - **Failed pools cannot be retried.** A pool in `status = "failed"` has no retry
   action — delete and recreate it.
-- **Destroy returns before the disks are cleaned.** Deletion is synchronous *row
-  removal*: the API deletes the pool record immediately (204) while the host-side
-  `zpool destroy` + disk-wipe playbook runs best-effort in the background. Do not
-  immediately reuse the same disks in a new pool.
+- **Destroy waits for the host.** The pool stays `deleting` until `zpool destroy` and
+  the disk wipe succeeded there. If they fail, destroy reports the reason, the pool
+  stays (`failed`) and the next destroy tries again.
 - **Deletion is refused (400) while the pool is transitional** or while it still
   holds volumes and `force_destroy` is not set.
 - **`quota_bytes` cannot be unset.** The PATCH API treats null as "leave

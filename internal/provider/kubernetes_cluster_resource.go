@@ -17,14 +17,13 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/client"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/client"
 )
 
 var (
@@ -89,6 +88,7 @@ type KubernetesClusterResourceModel struct {
 	EnableMonitoring      types.Bool   `tfsdk:"enable_monitoring"`
 	ForceDeploy           types.Bool   `tfsdk:"force_deploy"`
 	Nodes                 types.Set    `tfsdk:"nodes"`
+	CurrentNodes          types.Set    `tfsdk:"current_nodes"`
 	Status                types.String `tfsdk:"status"`
 	StatusMessage         types.String `tfsdk:"status_message"`
 	TenantID              types.String `tfsdk:"tenant_id"`
@@ -272,10 +272,12 @@ func (r *KubernetesClusterResource) Schema(_ context.Context, _ resource.SchemaR
 			"nodes": schema.SetNestedAttribute{
 				MarkdownDescription: "Node assignments. At least one `control_plane` **and** one " +
 					"`worker` node are required. Every server must be at management level `managed`. " +
-					"Changing the node set forces replacement (worker scaling via `POST /scale` is " +
-					"not yet mapped by the provider).",
+					"A server that is only a worker can be added or removed in place; the provider waits " +
+					"for it. Removing one resets Kubernetes on that server. Any other change is refused, " +
+					"the cluster is never replaced for it. Workers added outside Terraform are left alone " +
+					"and show in `current_nodes`.",
 				Required:      true,
-				PlanModifiers: []planmodifier.Set{setplanmodifier.RequiresReplace()},
+				PlanModifiers: []planmodifier.Set{k8sNodesModifier{}},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"server_id": schema.StringAttribute{
@@ -285,6 +287,22 @@ func (r *KubernetesClusterResource) Schema(_ context.Context, _ resource.SchemaR
 						"role": schema.StringAttribute{
 							MarkdownDescription: "Node role: `control_plane` or `worker`.",
 							Required:            true,
+						},
+					},
+				},
+			},
+			"current_nodes": schema.SetNestedAttribute{
+				MarkdownDescription: "The servers in the cluster now, with those added outside Terraform.",
+				Computed:            true,
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"server_id": schema.StringAttribute{
+							MarkdownDescription: "Server UUID.",
+							Computed:            true,
+						},
+						"role": schema.StringAttribute{
+							MarkdownDescription: "Node role.",
+							Computed:            true,
 						},
 					},
 				},
@@ -336,7 +354,7 @@ func (r *KubernetesClusterResource) Schema(_ context.Context, _ resource.SchemaR
 				Optional: true,
 			},
 			"update_timeout_minutes": schema.Int64Attribute{
-				MarkdownDescription: "How long to wait for async reconfigure/upgrade runs to return " +
+				MarkdownDescription: "How long to wait for async reconfigure, worker and upgrade runs to return " +
 					"to `running`. Defaults to `60`.",
 				Optional: true,
 			},
@@ -484,8 +502,8 @@ func k8sStringPtrOrNull(s *string) types.String {
 }
 
 // setKubernetesClusterState maps an API cluster onto the model. Practitioner-
-// only fields (enable_monitoring, force_deploy, *_timeout_minutes) are left
-// untouched — the caller carries them over from plan/state.
+// only fields (enable_monitoring, force_deploy, *_timeout_minutes) and nodes are
+// left untouched — the caller carries them over from plan/state.
 func setKubernetesClusterState(m *KubernetesClusterResourceModel, c *client.KubernetesCluster) {
 	m.ID = types.StringValue(c.ID)
 	m.Name = types.StringValue(c.Name)
@@ -499,7 +517,7 @@ func setKubernetesClusterState(m *KubernetesClusterResourceModel, c *client.Kube
 	m.DnsDomain = types.StringValue(c.DnsDomain)
 	m.Addons = k8sFlattenAddons(c.Addons)
 	m.AutoRenewCertificates = types.BoolValue(c.AutoRenewCertificates)
-	m.Nodes = k8sFlattenNodes(c.Nodes)
+	m.CurrentNodes = k8sFlattenNodes(c.Nodes)
 	m.Status = types.StringValue(c.Status)
 	m.StatusMessage = k8sStringPtrOrNull(c.StatusMessage)
 	m.TenantID = types.StringValue(c.TenantID)
@@ -576,6 +594,7 @@ func (r *KubernetesClusterResource) Create(ctx context.Context, req resource.Cre
 		return
 	}
 
+	resp.Diagnostics.Append(markPlacement(ctx, resp.Private)...)
 	// Persist state now so a failed deploy doesn't orphan the record.
 	setKubernetesClusterState(&plan, created)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -642,6 +661,7 @@ func (r *KubernetesClusterResource) Read(ctx context.Context, req resource.ReadR
 		return
 	}
 	setKubernetesClusterState(&state, cluster)
+	state.Nodes = k8sNodesAfterRead(ctx, state.Nodes, cluster.Nodes)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -654,6 +674,23 @@ func (r *KubernetesClusterResource) Update(ctx context.Context, req resource.Upd
 	}
 	id := state.ID.ValueString()
 	updateTimeout := k8sTimeout(plan.UpdateTimeoutMinutes, 60)
+
+	var before, after []k8sNodeModel
+	resp.Diagnostics.Append(state.Nodes.ElementsAs(ctx, &before, false)...)
+	resp.Diagnostics.Append(plan.Nodes.ElementsAs(ctx, &after, false)...)
+	fromConfig, diags := placementIsFromConfig(ctx, req.Private)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	nodes := k8sCompareNodes(before, after)
+	if nodes.fixed { // before anything is changed
+		resp.Diagnostics.AddAttributeError(path.Root("nodes"), "These servers of a running cluster can't be changed", k8sFixedNodesDetail)
+		return
+	}
+	if !fromConfig {
+		nodes.remove = nil // the plan said so: k8sNodesModifier
+	}
 
 	nameChanged := !plan.Name.Equal(state.Name)
 	descChanged := !plan.Description.Equal(state.Description)
@@ -710,6 +747,11 @@ func (r *KubernetesClusterResource) Update(ctx context.Context, req resource.Upd
 		}
 	}
 
+	if err := r.scaleWorkers(ctx, id, nodes, updateTimeout); err != nil {
+		resp.Diagnostics.AddError("Failed to change the cluster's workers", err.Error())
+		return
+	}
+
 	// Rolling version upgrade — one minor jump per apply, backend-validated.
 	if !plan.KubernetesVersion.IsUnknown() && !plan.KubernetesVersion.IsNull() &&
 		!plan.KubernetesVersion.Equal(state.KubernetesVersion) {
@@ -730,6 +772,7 @@ func (r *KubernetesClusterResource) Update(ctx context.Context, req resource.Upd
 		return
 	}
 	setKubernetesClusterState(&plan, cluster)
+	resp.Diagnostics.Append(markPlacement(ctx, resp.Private)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

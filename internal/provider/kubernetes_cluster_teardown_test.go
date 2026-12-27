@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/client"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/client"
 )
 
 // A reset that does not finish keeps the cluster record as "failed".

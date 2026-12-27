@@ -16,7 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/devopsteamio/terraform-provider-cloudops/internal/client"
+	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/client"
 )
 
 var (
@@ -65,8 +65,10 @@ func (r *ObjectBucketResource) Schema(_ context.Context, _ resource.SchemaReques
 			"be `active`.\n\n" +
 			"~> `versioning_enabled` and `public_read` are **declarative intent** recorded in " +
 			"the platform's metadata: they are not yet enforced on the SeaweedFS data plane " +
-			"(Phase 1). The live S3 bucket create/delete calls are best-effort — a data-plane " +
-			"outage does not fail the API call. `lifecycle_rules` ARE applied on the store.",
+			"(Phase 1). The bucket is created on the store in the background, so a data-plane " +
+			"outage does not fail the create. A destroy DOES need the store: it fails while the " +
+			"bucket holds anything or the store cannot be asked. `lifecycle_rules` ARE applied " +
+			"on the store.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				MarkdownDescription: "Bucket identifier (UUID).",
