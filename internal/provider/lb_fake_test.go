@@ -97,6 +97,9 @@ type fLB struct {
 	bindAddress   string
 	statsPort     int
 	applyCount    int
+	live          string // the configuration of the last apply
+	applyFails    bool
+	unapplied     bool
 	listeners     []*fLBListener
 	pools         []*fLBPool
 }
@@ -300,6 +303,8 @@ func (f *lbFake) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lb.applyCount++
+		lb.live, lb.unapplied = lbConfigOf(lb), lb.applyFails
+		lb.status = "updating"
 		lbWriteJSON(w, http.StatusOK, lbRenderLB(lb))
 	case len(seg) == 2 && seg[1] == "listeners":
 		f.listenerCreate(w, r, seg[0])
@@ -423,6 +428,9 @@ func (f *lbFake) item(w http.ResponseWriter, r *http.Request, id string) {
 		switch lb.status {
 		case "provisioning", "updating":
 			lb.status = "active"
+			if lb.applyFails && lb.applyCount > 0 {
+				lb.status, lb.statusMessage = "error", ptr("runner job 7 failed")
+			}
 		case "deleting":
 			delete(f.lbs, id)
 			lbWriteErr(w, http.StatusNotFound, "Load balancer not found")
@@ -964,6 +972,19 @@ func (f *lbFake) ruleItem(w http.ResponseWriter, r *http.Request, lbID, listener
 
 const lbFakeTS = "2026-01-01T00:00:00Z"
 
+// lbConfigOf is the part of an LB that the platform renders into haproxy.cfg.
+func lbConfigOf(lb *fLB) string {
+	parts := []any{lb.statsPort}
+	for _, l := range lb.listeners {
+		parts = append(parts, lbRenderListener(lb, l))
+	}
+	for _, p := range lb.pools {
+		parts = append(parts, lbRenderPool(lb, p))
+	}
+	b, _ := json.Marshal(parts)
+	return string(b)
+}
+
 func lbRenderLB(lb *fLB) map[string]any {
 	listeners := []any{}
 	for _, l := range lb.listeners {
@@ -983,6 +1004,7 @@ func lbRenderLB(lb *fLB) map[string]any {
 		"listeners": listeners, "backend_pools": pools,
 		"listener_count": len(lb.listeners), "pool_count": len(lb.pools),
 		"total_targets": total, "created_at": lbFakeTS, "updated_at": lbFakeTS,
+		"has_unapplied_changes": lb.unapplied || lbConfigOf(lb) != lb.live,
 	}
 }
 

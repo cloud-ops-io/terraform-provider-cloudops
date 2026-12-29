@@ -100,8 +100,9 @@ func (d *StoragePoolDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 				Computed:            true,
 			},
 			"capacity_alert_pct": schema.Int64Attribute{
-				MarkdownDescription: "Used-capacity percentage that fires the capacity alert.",
-				Computed:            true,
+				MarkdownDescription: "Allocated percentage at which the pool warns. 90 means the standard levels (70% and 85%). " +
+					"Another value may not be applied yet: see the `cloudops_storage_pool` resource.",
+				Computed: true,
 			},
 			"scrub_schedule": schema.StringAttribute{
 				MarkdownDescription: "Automatic scrub schedule (`weekly`, `monthly`, `quarterly`, or null).",

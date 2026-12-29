@@ -39,9 +39,9 @@ output "db_names" {
   * `category` — `relational`, `nosql`, or `warehouse`.
   * `status` — `creating`, `available`, `failed`, `stopping`, `stopped`, `starting`, `rebooting`, or `error` (a stop/start/reboot that failed; `status_message` says why).
   * `status_message` — Status detail message.
-  * `instance_class` — Named size (`db.small` ... `db.xlarge`).
-  * `vcpus`, `ram_mb` — Derived from the class.
-  * `allocated_storage_gb`, `storage_type` — Storage scalars (the full nested storage spec is only exposed on the resource).
+  * `instance_class` — A saved label (`db.small` ... `db.xlarge`). It limits nothing: a database uses what its server has.
+  * `vcpus`, `ram_mb` — Follow the class; they limit nothing.
+  * `allocated_storage_gb`, `storage_type` — Saved labels that limit nothing; the data is on the server's own disk (the full nested storage spec is only exposed on the resource).
   * `host_server_id`, `host_server_name` — Placement.
   * `standby_host_server_id`, `standby_host_server_name` — HA standby placement (multi-AZ only).
   * `endpoint_host` — Endpoint host (null while creating; not routable DNS yet).

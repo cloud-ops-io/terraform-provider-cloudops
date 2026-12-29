@@ -47,8 +47,8 @@ Exactly one of:
 - `endpoint_url` (String) S3 endpoint URL.
 - `replication` (String) SeaweedFS replication policy.
 - `filer_backend` (String) Filer metadata backend.
-- `total_capacity_bytes` (Number) Raw cluster capacity.
-- `used_bytes` (Number) Bytes currently used.
+- `total_capacity_bytes` (Number) Size of the disks under the store; null while CloudOps does not measure it, for example because a node is not monitored.
+- `used_bytes` (Number) How much of those disks is in use, all copies and other data on them included; null while not measured.
 - `quota_bytes` (Number) Storage quota in bytes (null = unlimited).
 - `capacity_alert_pct` (Number) Capacity alert threshold percent.
 - `bucket_count` (Number) Number of buckets.

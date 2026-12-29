@@ -19,8 +19,8 @@ hypervisor expects it.
 
 ```terraform
 resource "cloudops_os_image" "ubuntu_2404" {
-  name         = "ubuntu-24.04-minimal"
-  display_name = "Ubuntu 24.04 Minimal"
+  name         = "ubuntu-24.04-server.qcow2"
+  display_name = "Ubuntu 24.04 Server"
   os_variant   = "ubuntu"
   version      = "24.04"
   format       = "qcow2"
@@ -32,8 +32,8 @@ resource "cloudops_os_image" "ubuntu_2404" {
 ## Argument Reference
 
 - `name` (String, Required) — Machine name of the image (e.g.
-  `ubuntu-24.04-minimal`). **Not unique server-side** — two entries may share
-  a name.
+  `ubuntu-24.04-server.qcow2`). The API refuses a second image with the same
+  name; a tenant may still hold duplicates made before that check.
 - `display_name` (String, Required) — Human-readable name shown in the
   console.
 - `os_type` (String, Optional) — OS type, free-form. Defaults to `linux`.
@@ -55,7 +55,7 @@ All arguments are updatable in place; nothing forces replacement.
 
 ## Import
 
-Because `name` is not unique, import must use the UUID:
+Import uses the UUID, not the name:
 
 ```shell
 terraform import cloudops_os_image.ubuntu_2404 9be1f8a0-1234-4cde-8f00-aa55bb66cc77

@@ -22,7 +22,8 @@ func TestAuditWaitDeadlinePassedToPoll(t *testing.T) {
 
 func TestAuditWaitRejectsLateSuccess(t *testing.T) {
 	err := WaitFor(context.Background(), time.Millisecond, time.Millisecond, "audit", func(ctx context.Context) (WaitState, error) {
-		time.Sleep(10 * time.Millisecond)
+		// Wait for the deadline itself: a sleep can end before the context's timer ran.
+		<-ctx.Done()
 		return WaitState{Done: true}, nil
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {

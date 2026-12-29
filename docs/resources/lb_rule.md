@@ -11,8 +11,8 @@ An ACL routing rule on a `cloudops_lb_listener`: requests matching the condition
 sent to `target_pool_id` instead of the listener's default pool. Rules are evaluated
 by ascending `priority`, which must be unique per listener.
 
-Changes are staged in the platform database and reach the running HAProxy on the next
-config apply (see the `cloudops_load_balancer` caveats). There is no per-rule GET
+Every change is applied to the running HAProxy before the resource is done (see the
+`cloudops_load_balancer` caveats). There is no per-rule GET
 endpoint — the provider reads rules through the parent load balancer.
 
 ## Example Usage
@@ -80,5 +80,6 @@ terraform import cloudops_lb_rule.api <lb-uuid>:<listener-uuid>:<rule-uuid>
 - **Cascade deletion.** Deleting the target pool or the parent listener cascades onto
   the rule server-side. The provider detects the missing rule on refresh and plans a
   re-create.
-- **Changes are staged.** Like all LB sub-resources, rule changes are DB-only until
-  the load balancer's configuration is applied.
+- **Changes go live with the apply.** When HAProxy could not take the rule change, the
+  apply ends with an error: the change is saved, and the previous configuration keeps
+  running.

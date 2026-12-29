@@ -7,6 +7,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -97,7 +98,7 @@ func (r *BlockVolumeResource) Schema(_ context.Context, _ resource.SchemaRequest
 			},
 			"size_gb": schema.Int64Attribute{
 				MarkdownDescription: "Volume size in GiB (1-65536). Grow-only: increasing it resizes " +
-					"in place (applied optimistically by the API); decreasing it is a plan-time error.",
+					"in place and waits for the host; decreasing it is a plan-time error.",
 				Required: true,
 			},
 			"description": schema.StringAttribute{
@@ -121,12 +122,15 @@ func (r *BlockVolumeResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Validators:  []validator.Map{mapvalidator.SizeAtLeast(1)},
 			},
 			"iops_limit": schema.Int64Attribute{
-				MarkdownDescription: "IOPS cap (>= 1). Unset means unlimited (the API stores 0 as " +
-					"null, so use unset instead of 0).",
-				Optional: true,
+				MarkdownDescription: "Not applied: CloudOps does not limit a volume's speed on the " +
+					"server. A value saved earlier may stay in the file; a new or changed one is refused. " +
+					"Remove the line to remove the saved value.",
+				DeprecationMessage: "CloudOps does not apply this limit. Remove the line.",
+				Optional:           true,
 			},
 			"throughput_limit": schema.Int64Attribute{
-				MarkdownDescription: "Throughput cap (>= 1). Unset means unlimited.",
+				MarkdownDescription: "Not applied, like `iops_limit`: a new or changed value is refused.",
+				DeprecationMessage:  "CloudOps does not apply this limit. Remove the line.",
 				Optional:            true,
 			},
 			"create_timeout_minutes": schema.Int64Attribute{
@@ -172,8 +176,9 @@ func (r *BlockVolumeResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Computed: true,
 			},
 			"attachment_device": schema.StringAttribute{
-				MarkdownDescription: "Guest device name assigned on attach (e.g. `vdb`).",
-				Computed:            true,
+				MarkdownDescription: "The slot asked of the hypervisor (e.g. `vdb`). Do not use it in the server: " +
+					"the guest's `vdb` can be another volume.",
+				Computed: true,
 			},
 			"transport": schema.StringAttribute{
 				MarkdownDescription: "Attachment transport: `local` (same host) or `iscsi` (cross-host).",
@@ -225,24 +230,52 @@ func (r *BlockVolumeResource) ValidateConfig(ctx context.Context, req resource.V
 	}{{"iops_limit", cfg.IopsLimit}, {"throughput_limit", cfg.ThroughputLimit}} {
 		if !a.v.IsNull() && !a.v.IsUnknown() && a.v.ValueInt64() < 1 {
 			resp.Diagnostics.AddAttributeError(path.Root(a.name),
-				"Invalid limit", fmt.Sprintf("%s must be >= 1; unset it for unlimited "+
+				"Invalid limit", fmt.Sprintf("%s must be >= 1; remove the line instead "+
 					"(the API normalizes 0 to null, which would drift forever).", a.name))
 		}
 	}
 }
 
-// ModifyPlan rejects shrinks at plan time and marks size_bytes unknown when
-// the volume is growing so the apply result stays consistent.
+// refuseNewLimits: nothing applies a speed limit on the host, so only the value
+// a volume already carries is accepted. saved is nil for a new volume, also for
+// the one a replacement creates: Terraform plans that with no prior state, so the
+// refusal comes before the old volume is touched.
+func refuseNewLimits(diags *diag.Diagnostics, plan, saved *BlockVolumeResourceModel) {
+	if saved == nil {
+		saved = &BlockVolumeResourceModel{IopsLimit: types.Int64Null(), ThroughputLimit: types.Int64Null()}
+	}
+	for _, a := range []struct {
+		name        string
+		want, saved types.Int64
+	}{
+		{"iops_limit", plan.IopsLimit, saved.IopsLimit},
+		{"throughput_limit", plan.ThroughputLimit, saved.ThroughputLimit},
+	} {
+		if !a.want.IsNull() && !a.want.IsUnknown() && !a.want.Equal(a.saved) {
+			diags.AddAttributeError(path.Root(a.name), "Volume limits are not applied",
+				fmt.Sprintf("CloudOps does not limit a volume's speed on the server, so %s would have "+
+					"no effect. Remove it from the configuration.", a.name))
+		}
+	}
+}
+
+// ModifyPlan rejects shrinks and new speed limits at plan time, and marks
+// size_bytes unknown when the volume is growing so the apply result stays consistent.
 func (r *BlockVolumeResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
-		return // create or destroy
+	if req.Plan.Raw.IsNull() {
+		return // destroy
 	}
 	var plan, state BlockVolumeResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if req.State.Raw.IsNull() {
+		refuseNewLimits(&resp.Diagnostics, &plan, nil)
+		return
+	}
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	refuseNewLimits(&resp.Diagnostics, &plan, &state)
 	if plan.SizeGB.IsNull() || plan.SizeGB.IsUnknown() || state.SizeGB.IsNull() {
 		return
 	}
@@ -265,6 +298,8 @@ func (r *BlockVolumeResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
+	// Again for a value that was not known while planning: before anything exists.
+	refuseNewLimits(&resp.Diagnostics, &plan, nil)
 	tags, diags := blockstoreTFToTags(ctx, plan.Tags)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -286,22 +321,6 @@ func (r *BlockVolumeResource) Create(ctx context.Context, req resource.CreateReq
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create block volume", err.Error())
 		return
-	}
-
-	// QoS limits are PATCH-only — apply them right after create.
-	if !plan.IopsLimit.IsNull() || !plan.ThroughputLimit.IsNull() {
-		upd := client.BlockVolumeUpdate{}
-		if !plan.IopsLimit.IsNull() {
-			upd.IopsLimit = ptr(plan.IopsLimit.ValueInt64())
-		}
-		if !plan.ThroughputLimit.IsNull() {
-			upd.ThroughputLimit = ptr(plan.ThroughputLimit.ValueInt64())
-		}
-		created, err = r.client.UpdateBlockVolume(ctx, created.ID, upd)
-		if err != nil {
-			resp.Diagnostics.AddError("Failed to apply volume QoS limits after create", err.Error())
-			return
-		}
 	}
 
 	// Persist state before waiting so a timeout leaves a tainted resource.
@@ -383,7 +402,7 @@ func (r *BlockVolumeResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 	if !plan.IopsLimit.Equal(state.IopsLimit) {
 		if plan.IopsLimit.IsNull() {
-			upd.IopsLimit = ptr(int64(0)) // 0 clears to unlimited
+			upd.IopsLimit = ptr(int64(0)) // 0 removes the saved value
 		} else {
 			upd.IopsLimit = ptr(plan.IopsLimit.ValueInt64())
 		}

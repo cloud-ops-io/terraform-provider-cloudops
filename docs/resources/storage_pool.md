@@ -77,8 +77,12 @@ resource "cloudops_storage_pool" "bulk" {
   Terraform state (imports leave it null).
 - `scrub_schedule` (String, Optional) Automatic `zpool scrub` schedule: `weekly`,
   `monthly`, or `quarterly`. Unset to disable scheduled scrubs.
-- `capacity_alert_pct` (Number, Optional) Used-capacity percentage (1-100) that
-  fires the capacity alert. Server default is `90`.
+- `capacity_alert_pct` (Number, Optional) Allocated percentage (1-100) at which
+  the pool warns. The server default `90` means the standard levels: a warning at
+  70% and a critical alert at 85%. With any other value critical stays at 85%, or
+  equals the value when that is higher. CloudOps is introducing such values tenant by
+  tenant: until it applies them for yours, the pool keeps the standard levels, and a
+  value saved before that takes effect when you change it.
 - `force_destroy` (Bool, Optional) When `true`, `terraform destroy` passes
   `force=true`, deleting the pool even if it still holds volumes (their records are
   removed too). Terraform-only flag, never sent on create.

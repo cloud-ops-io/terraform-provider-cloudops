@@ -55,8 +55,8 @@ func (r *OSImageResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "An OS image catalog entry, referenced when creating virtual machines. " +
 			"This is pure metadata — the platform does not store image bytes for catalog entries. " +
-			"All fields are updatable in place; nothing forces replacement. `name` has no server-side " +
-			"uniqueness constraint, so import must use the UUID.",
+			"All fields are updatable in place; nothing forces replacement. Import uses the " +
+			"UUID, not the name.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				MarkdownDescription: "Image identifier (UUID).",
@@ -64,8 +64,8 @@ func (r *OSImageResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"name": schema.StringAttribute{
-				MarkdownDescription: "Machine name of the image (e.g. `ubuntu-24.04-minimal`). Not " +
-					"unique server-side.",
+				MarkdownDescription: "Machine name of the image (e.g. `ubuntu-24.04-server.qcow2`). The " +
+					"API refuses a second image with the same name.",
 				Required: true,
 			},
 			"display_name": schema.StringAttribute{

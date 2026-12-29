@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -363,12 +365,43 @@ func (r *AlertRuleResource) readWebhookSecret(ctx context.Context, m *AlertRuleR
 	return diags
 }
 
+// alertWebhookMark is what the API puts in place of a webhook URL's path. The URL
+// is a credential, so no answer contains it.
+const alertWebhookMark = "…"
+
+// alertWebhookState is the webhook_url to keep in state. The API answers a mask, so
+// the known URL stays as long as it fits that mask. When it does not fit, somebody
+// changed the webhook outside Terraform: the mask in state then plans an update.
+func alertWebhookState(known types.String, answered string) types.String {
+	if known.ValueString() != "" && alertWebhookMask(known.ValueString()) == answered {
+		return known
+	}
+	return stringOrNull(answered)
+}
+
+// alertWebhookMask is the API's own mask: scheme, host and the last four characters.
+func alertWebhookMask(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if p := u.Port(); p != "" {
+		host += ":" + p
+	}
+	base, tail, chars := u.Scheme+"://"+host, "", []rune(raw)
+	if len(chars) > len([]rune(base))+4 {
+		tail = string(chars[len(chars)-4:])
+	}
+	return base + "/" + alertWebhookMark + tail
+}
+
 func monitoringSetAlertRuleState(m *AlertRuleResourceModel, rule *client.AlertRule) {
 	m.ID = types.StringValue(rule.ID)
 	m.Name = types.StringValue(rule.Name)
 	m.AlertType = types.StringValue(rule.AlertType)
 	m.Threshold = types.Float64Value(rule.Threshold)
-	m.WebhookURL = stringOrNull(rule.WebhookURL)
+	m.WebhookURL = alertWebhookState(m.WebhookURL, rule.WebhookURL)
 	m.Email = stringOrNull(rule.Email)
 	m.Description = stringOrNull(rule.Description)
 	m.ServerID = stringOrNull(rule.ServerID)

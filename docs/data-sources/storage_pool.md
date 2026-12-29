@@ -48,7 +48,8 @@ Exactly one of:
 - `usable_capacity_bytes` (Number) Usable capacity after RAID overhead.
 - `used_bytes` (Number) Bytes currently used.
 - `quota_bytes` (Number) Pool quota (null when unset).
-- `capacity_alert_pct` (Number) Used-capacity percentage that fires the capacity
-  alert.
+- `capacity_alert_pct` (Number) Allocated percentage at which the pool
+  warns. `90` means the standard levels (70% and 85%). Another value may not
+  be applied yet: see the `cloudops_storage_pool` resource.
 - `scrub_schedule` (String) Automatic scrub schedule (`weekly`, `monthly`,
   `quarterly`, or null when disabled).

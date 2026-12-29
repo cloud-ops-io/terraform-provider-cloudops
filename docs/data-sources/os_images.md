@@ -10,8 +10,8 @@ description: |-
 Lists all OS image catalog entries in the tenant, ordered by display name.
 
 The API offers no server-side filtering, so narrow the result with Terraform
-expressions. Image `name` is not unique server-side — a name-based lookup can
-match more than one entry.
+expressions. The API refuses a second image with the same `name`, but a tenant may
+still hold duplicates made before that check.
 
 ## Example Usage
 

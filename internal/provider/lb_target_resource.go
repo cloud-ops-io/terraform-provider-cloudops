@@ -52,8 +52,8 @@ func (r *LBTargetResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A backend target (member) in a `cloudops_lb_backend_pool`. Provide " +
 			"either `server_id` (the platform resolves the address: public IPv4 for external LBs, " +
-			"Nebula IP for internal) or an explicit `ip_address`. Changes are staged in the " +
-			"platform database until the next config apply. Note: an address resolved from " +
+			"Nebula IP for internal) or an explicit `ip_address`. Every change is " +
+			"applied to the running HAProxy before the resource is done. Note: an address resolved from " +
 			"`server_id` is frozen at create — it does not track later changes to the server's IP.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -134,7 +134,11 @@ func (r *LBTargetResource) Create(ctx context.Context, req resource.CreateReques
 	if ipKnown {
 		in.IPAddress = lbStrPtr(plan.IPAddress)
 	}
-	created, err := r.client.AddLBTarget(ctx, lbID, poolID, in)
+	var created *client.LBTarget
+	err := lbSave(ctx, r.client, lbID, func() (err error) {
+		created, err = r.client.AddLBTarget(ctx, lbID, poolID, in)
+		return err
+	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create load balancer target", err.Error())
 		return
@@ -143,8 +147,12 @@ func (r *LBTargetResource) Create(ctx context.Context, req resource.CreateReques
 	// The create schema has no enabled flag — targets start enabled. Toggle
 	// with a follow-up update when the plan wants the target disabled.
 	if !plan.Enabled.ValueBool() {
-		updated, uerr := r.client.UpdateLBTarget(ctx, lbID, poolID, created.ID, client.LBTargetUpdate{
-			Enabled: ptr(false),
+		var updated *client.LBTarget
+		uerr := lbSave(ctx, r.client, lbID, func() (err error) {
+			updated, err = r.client.UpdateLBTarget(ctx, lbID, poolID, created.ID, client.LBTargetUpdate{
+				Enabled: ptr(false),
+			})
+			return err
 		})
 		if uerr != nil {
 			resp.Diagnostics.AddError("Failed to disable load balancer target",
@@ -158,6 +166,7 @@ func (r *LBTargetResource) Create(ctx context.Context, req resource.CreateReques
 
 	lbSetTargetState(&plan, created)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, lbID, poolID)
 }
 
 func (r *LBTargetResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -204,7 +213,7 @@ func (r *LBTargetResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
-	// The API skips null fields on update — server_id cannot be detached.
+	// Empty fields are left out of the update (omitempty) — server_id cannot be detached.
 	lbCheckUnset(&resp.Diagnostics, "cloudops_lb_target", "server_id", state.ServerID, plan.ServerID)
 	if resp.Diagnostics.HasError() {
 		return
@@ -219,14 +228,19 @@ func (r *LBTargetResource) Update(ctx context.Context, req resource.UpdateReques
 	if !plan.IPAddress.IsNull() && !plan.IPAddress.IsUnknown() {
 		in.IPAddress = lbStrPtr(plan.IPAddress)
 	}
-	updated, err := r.client.UpdateLBTarget(ctx, plan.LBID.ValueString(), plan.PoolID.ValueString(),
-		plan.ID.ValueString(), in)
+	var updated *client.LBTarget
+	err := lbSave(ctx, r.client, plan.LBID.ValueString(), func() (err error) {
+		updated, err = r.client.UpdateLBTarget(ctx, plan.LBID.ValueString(), plan.PoolID.ValueString(),
+			plan.ID.ValueString(), in)
+		return err
+	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to update load balancer target", err.Error())
 		return
 	}
 	lbSetTargetState(&plan, updated)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, plan.LBID.ValueString(), plan.PoolID.ValueString())
 }
 
 func (r *LBTargetResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -235,10 +249,14 @@ func (r *LBTargetResource) Delete(ctx context.Context, req resource.DeleteReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.client.DeleteLBTarget(ctx, state.LBID.ValueString(), state.PoolID.ValueString(), state.ID.ValueString())
+	err := lbSave(ctx, r.client, state.LBID.ValueString(), func() error {
+		return r.client.DeleteLBTarget(ctx, state.LBID.ValueString(), state.PoolID.ValueString(), state.ID.ValueString())
+	})
 	if err != nil && !client.IsLBChildGone(err) {
 		resp.Diagnostics.AddError("Failed to delete load balancer target", err.Error())
+		return
 	}
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, state.LBID.ValueString(), state.PoolID.ValueString())
 }
 
 func (r *LBTargetResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

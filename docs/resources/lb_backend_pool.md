@@ -12,8 +12,8 @@ A backend pool (target group) on a `cloudops_load_balancer`. Add members with
 Point traffic at the pool via a listener's `default_pool_id` or a
 `cloudops_lb_rule`.
 
-Changes are staged in the platform database and reach the running HAProxy on the next
-config apply (see the `cloudops_load_balancer` caveats). There is no per-pool GET
+A new pool goes live with the first listener or rule that uses it; later changes are
+applied to the running HAProxy (see the `cloudops_load_balancer` caveats). There is no per-pool GET
 endpoint — the provider reads pools through the parent load balancer.
 
 ## Example Usage
@@ -96,8 +96,8 @@ terraform import cloudops_lb_backend_pool.web <lb-uuid>:<pool-uuid>
 
 - **Inline targets are ignored.** The pool create endpoint does not honor nested
   targets; manage members exclusively with `cloudops_lb_target`.
-- **`sticky_type`, `sticky_ttl`, and `connection_limit` cannot be unset.** The API's
-  partial update skips null fields (and `sticky_type` rejects an empty string), so
+- **`sticky_type`, `sticky_ttl`, and `connection_limit` cannot be unset.** The
+  provider leaves empty fields out of an update, so
   once set these can never be cleared back to null in place. The provider fails the
   plan with an explicit error instead of silently keeping the old value — set a
   different value, or replace the resource (`terraform apply -replace=...`). Note
@@ -108,5 +108,6 @@ terraform import cloudops_lb_backend_pool.web <lb-uuid>:<pool-uuid>
   `default_pool_id` or as a rule's `target_pool_id` is rejected at delete — repoint
   or remove the referrers first (Terraform's dependency order handles this when the
   references are expressed in configuration).
-- **Changes are staged.** Like all LB sub-resources, pool changes are DB-only until
-  the load balancer's configuration is applied.
+- **Changes go live with the apply.** When HAProxy could not take the pool change, the
+  apply ends with an error: the change is saved, and the previous configuration keeps
+  running.

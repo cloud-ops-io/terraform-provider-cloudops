@@ -17,7 +17,7 @@ import (
 // backend's quirks: rules are always created enabled (the create schema has no
 // enabled field), threshold defaults to 90, and server_name is resolved from
 // server_id. GET .../webhook-secret answers a stable per-rule secret, or 404
-// when the rule has no webhook, as the API does.
+// when the rule has no webhook, as the API does. webhook_url is answered masked.
 func monitoringRegisterAlertRules(s *fake.Server) {
 	s.Handle("GET /api/alerts/rules/{id}/webhook-secret", func(w http.ResponseWriter, r *http.Request) {
 		// The fake dispatches via mux.Handler, so PathValue is not populated.
@@ -34,6 +34,9 @@ func monitoringRegisterAlertRules(s *fake.Server) {
 	fill := func(item fake.Item) {
 		if v, ok := item["server_id"].(string); ok && v != "" {
 			item["server_name"] = "fake-server"
+		}
+		if v, ok := item["webhook_url"].(string); ok && !strings.Contains(v, alertWebhookMark) {
+			item["webhook_url"] = alertWebhookMask(v)
 		}
 	}
 	s.Register(fake.Collection{
@@ -192,10 +195,11 @@ resource "cloudops_alert_rule" "dis" {
 					},
 				),
 			},
-			{ // Import round-trip (all fields, including sensitive ones, come back from the API)
-				ResourceName:      "cloudops_alert_rule.dis",
-				ImportState:       true,
-				ImportStateVerify: true,
+			{ // Import round-trip: the API answers everything except the webhook's path
+				ResourceName:            "cloudops_alert_rule.dis",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"webhook_url"},
 			},
 			{ // Removing webhook_url can't be PUT away — must replace the rule
 				Config: srv.ProviderConfig() + `

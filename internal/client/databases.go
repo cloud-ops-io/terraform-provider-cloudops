@@ -115,11 +115,9 @@ type DBInstanceCreate struct {
 }
 
 // DBInstanceModify is the PATCH /api/databases/{id} body (DbInstanceModify).
-// Nil fields are omitted (the API skips them). apply_immediately is accepted
-// by the API but never read, so it is not modelled.
+// Nil fields are omitted (the API skips them). The class, the size and
+// apply_immediately are refused by the API, so they are not modelled.
 type DBInstanceModify struct {
-	InstanceClass              *string `json:"instance_class,omitempty"`
-	AllocatedStorageGB         *int    `json:"allocated_storage_gb,omitempty"`
 	BackupRetentionDays        *int    `json:"backup_retention_days,omitempty"`
 	PreferredBackupWindow      *string `json:"preferred_backup_window,omitempty"`
 	PreferredMaintenanceWindow *string `json:"preferred_maintenance_window,omitempty"`
@@ -132,8 +130,7 @@ type DBInstanceModify struct {
 
 // IsEmpty reports whether the modify payload carries no changes.
 func (m DBInstanceModify) IsEmpty() bool {
-	return m.InstanceClass == nil && m.AllocatedStorageGB == nil &&
-		m.BackupRetentionDays == nil && m.PreferredBackupWindow == nil &&
+	return m.BackupRetentionDays == nil && m.PreferredBackupWindow == nil &&
 		m.PreferredMaintenanceWindow == nil && m.AutoMinorVersionUpgrade == nil &&
 		m.ParameterGroup == nil && m.BackupTarget == nil
 }

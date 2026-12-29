@@ -197,8 +197,8 @@ func (r *ServerResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Computed: true,
 			},
 			"storage_encrypted": schema.BoolAttribute{
-				MarkdownDescription: "Whether host storage is encrypted. Auto-detected by validation; " +
-					"set to override.",
+				MarkdownDescription: "Whether host storage is encrypted. A note of your own: CloudOps " +
+					"does not detect it, and changes nothing on the host.",
 				Optional: true,
 				Computed: true,
 			},

@@ -89,6 +89,10 @@ output "disk_db1_webhook_secret" {
 
 ## Caveats
 
+- **The API never returns a webhook URL**, only its host and last four characters. The
+  provider keeps your URL in state and compares it with that. A webhook changed outside
+  Terraform is put back. One change goes unnoticed: a new URL with the same host and
+  the same last four characters. After an import, the first apply sends the URL again.
 - **Clearing optional fields replaces the rule.** The update API applies only
   non-null fields, so `webhook_url`, `email`, `description`, and `server_id` can
   never be cleared back to null in place. Removing any of them from configuration

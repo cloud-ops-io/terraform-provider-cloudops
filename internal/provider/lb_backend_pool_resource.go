@@ -64,7 +64,7 @@ func (r *LBBackendPoolResource) Schema(_ context.Context, _ resource.SchemaReque
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A backend pool (target group) on a `cloudops_load_balancer`. Add " +
 			"members with `cloudops_lb_target` — the API silently ignores inline targets on this " +
-			"endpoint. Changes are staged in the platform database until the next config apply. " +
+			"endpoint. A new pool goes live with the first listener or rule that uses it. " +
 			"Pools referenced by a listener's `default_pool_id` or by a rule cannot be deleted.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -180,22 +180,26 @@ func (r *LBBackendPoolResource) Create(ctx context.Context, req resource.CreateR
 		return
 	}
 
-	created, err := r.client.AddLBPool(ctx, plan.LBID.ValueString(), client.LBBackendPoolCreate{
-		Name:                          plan.Name.ValueString(),
-		Algorithm:                     plan.Algorithm.ValueString(),
-		HealthCheckEnabled:            plan.HealthCheckEnabled.ValueBool(),
-		HealthCheckType:               plan.HealthCheckType.ValueString(),
-		HealthCheckPath:               lbStrPtr(plan.HealthCheckPath),
-		HealthCheckInterval:           int(plan.HealthCheckInterval.ValueInt64()),
-		HealthCheckTimeout:            int(plan.HealthCheckTimeout.ValueInt64()),
-		HealthCheckHealthyThreshold:   int(plan.HealthCheckHealthyThreshold.ValueInt64()),
-		HealthCheckUnhealthyThreshold: int(plan.HealthCheckUnhealthyThreshold.ValueInt64()),
-		HealthCheckExpectedStatus:     plan.HealthCheckExpectedStatus.ValueString(),
-		StickyEnabled:                 plan.StickyEnabled.ValueBool(),
-		StickyType:                    lbStrPtr(plan.StickyType),
-		StickyCookieName:              lbStrPtr(plan.StickyCookieName),
-		StickyTTL:                     lbIntPtr(plan.StickyTTL),
-		ConnectionLimit:               lbIntPtr(plan.ConnectionLimit),
+	var created *client.LBBackendPool
+	err := lbSave(ctx, r.client, plan.LBID.ValueString(), func() (err error) {
+		created, err = r.client.AddLBPool(ctx, plan.LBID.ValueString(), client.LBBackendPoolCreate{
+			Name:                          plan.Name.ValueString(),
+			Algorithm:                     plan.Algorithm.ValueString(),
+			HealthCheckEnabled:            plan.HealthCheckEnabled.ValueBool(),
+			HealthCheckType:               plan.HealthCheckType.ValueString(),
+			HealthCheckPath:               lbStrPtr(plan.HealthCheckPath),
+			HealthCheckInterval:           int(plan.HealthCheckInterval.ValueInt64()),
+			HealthCheckTimeout:            int(plan.HealthCheckTimeout.ValueInt64()),
+			HealthCheckHealthyThreshold:   int(plan.HealthCheckHealthyThreshold.ValueInt64()),
+			HealthCheckUnhealthyThreshold: int(plan.HealthCheckUnhealthyThreshold.ValueInt64()),
+			HealthCheckExpectedStatus:     plan.HealthCheckExpectedStatus.ValueString(),
+			StickyEnabled:                 plan.StickyEnabled.ValueBool(),
+			StickyType:                    lbStrPtr(plan.StickyType),
+			StickyCookieName:              lbStrPtr(plan.StickyCookieName),
+			StickyTTL:                     lbIntPtr(plan.StickyTTL),
+			ConnectionLimit:               lbIntPtr(plan.ConnectionLimit),
+		})
+		return err
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create load balancer backend pool", err.Error())
@@ -203,6 +207,7 @@ func (r *LBBackendPoolResource) Create(ctx context.Context, req resource.CreateR
 	}
 	lbSetPoolState(&plan, created)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	// Nothing uses a new pool yet: it goes live with the listener or rule that does.
 }
 
 func (r *LBBackendPoolResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -272,13 +277,18 @@ func (r *LBBackendPoolResource) Update(ctx context.Context, req resource.UpdateR
 		in.StickyCookieName = ptr("")
 	}
 
-	updated, err := r.client.UpdateLBPool(ctx, plan.LBID.ValueString(), plan.ID.ValueString(), in)
+	var updated *client.LBBackendPool
+	err := lbSave(ctx, r.client, plan.LBID.ValueString(), func() (err error) {
+		updated, err = r.client.UpdateLBPool(ctx, plan.LBID.ValueString(), plan.ID.ValueString(), in)
+		return err
+	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to update load balancer backend pool", err.Error())
 		return
 	}
 	lbSetPoolState(&plan, updated)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, plan.LBID.ValueString(), plan.ID.ValueString())
 }
 
 func (r *LBBackendPoolResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -287,11 +297,15 @@ func (r *LBBackendPoolResource) Delete(ctx context.Context, req resource.DeleteR
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.client.DeleteLBPool(ctx, state.LBID.ValueString(), state.ID.ValueString())
+	err := lbSave(ctx, r.client, state.LBID.ValueString(), func() error {
+		return r.client.DeleteLBPool(ctx, state.LBID.ValueString(), state.ID.ValueString())
+	})
 	if err != nil && !client.IsLBChildGone(err) {
 		resp.Diagnostics.AddError("Failed to delete load balancer backend pool",
 			err.Error()+" (pools referenced by a listener's default_pool_id or a rule cannot be deleted)")
+		return
 	}
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, state.LBID.ValueString(), "")
 }
 
 func (r *LBBackendPoolResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

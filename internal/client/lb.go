@@ -33,8 +33,10 @@ type LoadBalancer struct {
 	ListenerCount int             `json:"listener_count"`
 	PoolCount     int             `json:"pool_count"`
 	TotalTargets  int             `json:"total_targets"`
-	CreatedAt     string          `json:"created_at"`
-	UpdatedAt     string          `json:"updated_at"`
+	// Saved edits that the running HAProxy does not have yet.
+	HasUnappliedChanges bool   `json:"has_unapplied_changes"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 // LBListener is a frontend listener (LBListenerResponse). ssl_cert/ssl_key

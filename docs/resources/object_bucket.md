@@ -9,9 +9,11 @@ description: |-
 
 An S3 bucket inside a `cloudops_object_store`. The parent store must be `active`.
 
-~> `versioning_enabled` and `public_read` are **declarative intent** recorded in
-the platform's metadata: they are not yet enforced on the SeaweedFS data plane
-(Phase 1). The bucket is created on the store in the background, so a data-plane
+~> `versioning_enabled = true`, `public_read = true`, `storage_class = "cold"` and
+`quota_bytes` are **refused in the plan**: nothing applies them on the object
+store yet. A bucket that already has one recorded keeps it and can still be updated,
+but not replaced: leave the setting out before you change `name` or `object_store_id`.
+`encryption_enabled` has no effect: objects are not encrypted at rest. The bucket is created on the store in the background, so a data-plane
 outage does not fail the create. A destroy DOES need the store: it fails while the
 bucket holds anything or the store cannot be asked. `lifecycle_rules` ARE applied on the store (see
 below).
@@ -22,10 +24,6 @@ below).
 resource "cloudops_object_bucket" "assets" {
   object_store_id = cloudops_object_store.artifacts.id
   name            = "assets"
-
-  versioning_enabled = true
-  storage_class      = "standard"
-  quota_bytes        = 100 * 1024 * 1024 * 1024 # 100 GiB
 
   tags = {
     team = "web"
@@ -47,14 +45,14 @@ resource "cloudops_object_bucket" "assets" {
   UUID.
 - `name` (String, Required, **Forces replacement**) Bucket name (3-63 chars,
   `^[a-z0-9][a-z0-9.-]*[a-z0-9]$`, unique per store).
-- `versioning_enabled` (Bool, Optional) Object versioning intent (see Phase-1 note
-  above). Defaults to `false`.
-- `encryption_enabled` (Bool, Optional, **Forces replacement**) Encryption at rest.
-  Defaults to `true`.
-- `public_read` (Bool, Optional) Anonymous read intent (see Phase-1 note above).
-  Defaults to `false`.
-- `storage_class` (String, Optional) `standard` or `cold`. Defaults to `standard`.
-- `quota_bytes` (Number, Optional) Bucket quota in bytes. **Cannot be unset**: the API
+- `versioning_enabled` (Bool, Optional) Not available yet: `true` is refused (see
+  the note above). Defaults to `false`.
+- `encryption_enabled` (Bool, Optional, **Forces replacement**) Has no effect:
+  objects are not encrypted at rest, whatever this says. Leave it out. Defaults to `true`.
+- `public_read` (Bool, Optional) Not available yet: `true` is refused. Defaults to `false`.
+- `storage_class` (String, Optional) `standard`. `cold` is not available yet and is
+  refused. Defaults to `standard`.
+- `quota_bytes` (Number, Optional) Not available yet: a new value is refused. **Cannot be unset**: the API
   treats null as "leave unchanged", so removing it from configuration after it was set
   is rejected by the provider — keep a value or recreate the bucket.
 - `tags` (Map of String, Optional) Free-form string tags. Omit the attribute instead
@@ -99,9 +97,8 @@ which is what the CloudOps console's configuration export writes.
   delete a bucket that still holds objects, object versions or unfinished uploads, or
   when the store does not answer; `terraform destroy` fails until they are removed
   out-of-band.
-- **Intent vs. enforcement (Phase 1).** `versioning_enabled` and `public_read` are
-  recorded but not enforced on the SeaweedFS data plane yet, and the bucket
-  is created on the store in the background. `lifecycle_rules` are enforced (filer TTL on
+- **Settings that are not available.** See the note at the top. The bucket is created
+  on the store in the background. `lifecycle_rules` are enforced (filer TTL on
   SeaweedFS 3.71, stamped on each object at write time).
 - `quota_bytes` can never be cleared back to null once set; the provider rejects the
   attempt.

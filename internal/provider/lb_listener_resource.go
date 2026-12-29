@@ -55,8 +55,8 @@ func (r *LBListenerResource) Metadata(_ context.Context, req resource.MetadataRe
 func (r *LBListenerResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A frontend listener (port + protocol) on a `cloudops_load_balancer`. " +
-			"Changes are staged in the platform database and reach HAProxy on the next config " +
-			"apply. There is no per-listener GET endpoint — reads go through the parent load " +
+			"Every change is applied to the running HAProxy before the resource is done. " +
+			"There is no per-listener GET endpoint — reads go through the parent load " +
 			"balancer.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -140,17 +140,21 @@ func (r *LBListenerResource) Create(ctx context.Context, req resource.CreateRequ
 	}
 
 	lbID := plan.LBID.ValueString()
-	created, err := r.client.AddLBListener(ctx, lbID, client.LBListenerCreate{
-		Name:             plan.Name.ValueString(),
-		Port:             int(plan.Port.ValueInt64()),
-		Protocol:         plan.Protocol.ValueString(),
-		SSLCert:          lbStrPtr(plan.SSLCert),
-		SSLKey:           lbStrPtr(plan.SSLKey),
-		SSLCertificateID: lbStrPtr(plan.SSLCertificateID),
-		DefaultPoolID:    plan.DefaultPoolID.ValueString(),
-		MaxConnections:   lbIntPtr(plan.MaxConnections),
-		RateLimitRPS:     lbIntPtr(plan.RateLimitRPS),
-		RateLimitBurst:   lbIntPtr(plan.RateLimitBurst),
+	var created *client.LBListener
+	err := lbSave(ctx, r.client, lbID, func() (err error) {
+		created, err = r.client.AddLBListener(ctx, lbID, client.LBListenerCreate{
+			Name:             plan.Name.ValueString(),
+			Port:             int(plan.Port.ValueInt64()),
+			Protocol:         plan.Protocol.ValueString(),
+			SSLCert:          lbStrPtr(plan.SSLCert),
+			SSLKey:           lbStrPtr(plan.SSLKey),
+			SSLCertificateID: lbStrPtr(plan.SSLCertificateID),
+			DefaultPoolID:    plan.DefaultPoolID.ValueString(),
+			MaxConnections:   lbIntPtr(plan.MaxConnections),
+			RateLimitRPS:     lbIntPtr(plan.RateLimitRPS),
+			RateLimitBurst:   lbIntPtr(plan.RateLimitBurst),
+		})
+		return err
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create load balancer listener", err.Error())
@@ -159,6 +163,7 @@ func (r *LBListenerResource) Create(ctx context.Context, req resource.CreateRequ
 
 	lbSetListenerState(&plan, created)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, lbID, "")
 }
 
 func (r *LBListenerResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -195,7 +200,7 @@ func (r *LBListenerResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 
-	// The API's partial update skips null fields — these cannot be unset.
+	// Empty fields are left out of the update (omitempty) — these cannot be unset.
 	lbCheckUnset(&resp.Diagnostics, "cloudops_lb_listener", "ssl_cert", state.SSLCert, plan.SSLCert)
 	lbCheckUnset(&resp.Diagnostics, "cloudops_lb_listener", "ssl_key", state.SSLKey, plan.SSLKey)
 	lbCheckUnset(&resp.Diagnostics, "cloudops_lb_listener", "ssl_certificate_id", state.SSLCertificateID, plan.SSLCertificateID)
@@ -206,23 +211,28 @@ func (r *LBListenerResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 
-	updated, err := r.client.UpdateLBListener(ctx, plan.LBID.ValueString(), plan.ID.ValueString(),
-		client.LBListenerUpdate{
-			Name:             lbStrPtr(plan.Name),
-			SSLCert:          lbStrPtr(plan.SSLCert),
-			SSLKey:           lbStrPtr(plan.SSLKey),
-			SSLCertificateID: lbStrPtr(plan.SSLCertificateID),
-			DefaultPoolID:    lbStrPtr(plan.DefaultPoolID),
-			MaxConnections:   lbIntPtr(plan.MaxConnections),
-			RateLimitRPS:     lbIntPtr(plan.RateLimitRPS),
-			RateLimitBurst:   lbIntPtr(plan.RateLimitBurst),
-		})
+	var updated *client.LBListener
+	err := lbSave(ctx, r.client, plan.LBID.ValueString(), func() (err error) {
+		updated, err = r.client.UpdateLBListener(ctx, plan.LBID.ValueString(), plan.ID.ValueString(),
+			client.LBListenerUpdate{
+				Name:             lbStrPtr(plan.Name),
+				SSLCert:          lbStrPtr(plan.SSLCert),
+				SSLKey:           lbStrPtr(plan.SSLKey),
+				SSLCertificateID: lbStrPtr(plan.SSLCertificateID),
+				DefaultPoolID:    lbStrPtr(plan.DefaultPoolID),
+				MaxConnections:   lbIntPtr(plan.MaxConnections),
+				RateLimitRPS:     lbIntPtr(plan.RateLimitRPS),
+				RateLimitBurst:   lbIntPtr(plan.RateLimitBurst),
+			})
+		return err
+	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to update load balancer listener", err.Error())
 		return
 	}
 	lbSetListenerState(&plan, updated)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, plan.LBID.ValueString(), "")
 }
 
 func (r *LBListenerResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -231,10 +241,14 @@ func (r *LBListenerResource) Delete(ctx context.Context, req resource.DeleteRequ
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.client.DeleteLBListener(ctx, state.LBID.ValueString(), state.ID.ValueString())
+	err := lbSave(ctx, r.client, state.LBID.ValueString(), func() error {
+		return r.client.DeleteLBListener(ctx, state.LBID.ValueString(), state.ID.ValueString())
+	})
 	if err != nil && !client.IsLBChildGone(err) {
 		resp.Diagnostics.AddError("Failed to delete load balancer listener", err.Error())
+		return
 	}
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, state.LBID.ValueString(), "")
 }
 
 func (r *LBListenerResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

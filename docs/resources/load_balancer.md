@@ -16,11 +16,8 @@ Provisioning is **asynchronous**: the API returns immediately with `status = "pe
 and the provider polls until the platform reports `active` (or errors on `error`,
 surfacing the provisioning job's failure output).
 
-~> **Sub-resource changes are staged, not live.** Listener/pool/target/rule changes are
-written to the platform database only; they reach the running HAProxy when the load
-balancer's configuration is applied (`POST /api/load-balancers/{id}/apply` — not yet
-modeled in Terraform). Apply the configuration from the console or the API after
-changing sub-resources.
+Listener, pool, target and rule changes are applied to the running HAProxy as part of
+`terraform apply`. See "Changes go live" under Caveats.
 
 ## Example Usage
 
@@ -64,7 +61,7 @@ output "web_lb_address" {
   description (updatable in place).
 - `stats_port` (Number, Optional) HAProxy stats/metrics port (1024-65535, default
   `8404`). Checked for collisions against every port on the server at create.
-  Updatable in place, but the change is DB-only until the next config apply.
+  Updatable in place; the change is applied to the running HAProxy.
 - `bootstrap_port` (Number, Optional) Port used by the temporary `tf-bootstrap`
   listener during creation only (default `65535`). Set this if another load balancer
   on the same server already occupies it. Has no effect after create. The API has no
@@ -99,6 +96,16 @@ on their own.
 
 ## Caveats
 
+- **Changes go live.** The provider saves a change and then has the platform apply the
+  load balancer's configuration, which takes about a minute. Changes made at the same
+  moment share one such run. Terraform makes ten changes at a time (`-parallelism`), so
+  a load balancer with many targets needs several runs, one after the other.
+- **A failed run is an error.** The change is saved and HAProxy keeps running the
+  previous configuration. Remove the cause, then press Apply on the load balancer's
+  page in the console. Running `terraform apply` again repeats a failed create, but
+  not a failed update or delete, which are saved already.
+- **A run applies everything that is saved**, also edits that somebody saved in the
+  console and had not applied yet.
 - **Bootstrap listener/pool.** The create API mandates at least one inline listener
   and one inline pool, so the provider creates a temporary `tf-bootstrap` listener/pool
   pair (listener on `bootstrap_port`, protocol TCP), removes it once provisioning
@@ -114,12 +121,13 @@ on their own.
   apply errors and the resource is replaced on the next apply instead of being
   orphaned.
 - **Updates are limited and gated.** Only `description` and `stats_port` are updatable
-  in place (DB-only until the next config apply); everything else forces replacement.
-  The API rejects updates and deletes while the load balancer is
-  `provisioning`/`updating`/`deleting`.
+  in place; everything else forces replacement. The API rejects changes while a job
+  runs on the load balancer; the provider waits for that job and then tries again.
 - **Destroy is asynchronous.** DELETE flips the status to `deleting`; the platform
-  hard-deletes the row once the host-side decommission job succeeds. The provider
-  polls until the load balancer is gone (up to `delete_timeout_minutes`) and errors if
-  the decommission fails.
+  hard-deletes the row once the host-side decommission job succeeds, and repeats that
+  job when it fails. The provider polls until the load balancer is gone (up to
+  `delete_timeout_minutes`).
+- **Destroy keeps the HAProxy package** on the server, stopped and disabled. To remove it
+  too, delete the server's last load balancer in the console and tick that option.
 - Timeouts: this resource uses `create_timeout_minutes`/`delete_timeout_minutes`
   instead of a `timeouts` block.

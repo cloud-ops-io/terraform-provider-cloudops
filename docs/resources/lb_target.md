@@ -11,8 +11,8 @@ A backend target (member) in a `cloudops_lb_backend_pool`. Provide either `serve
 — the platform resolves the address from the server (public IPv4 for `external` load
 balancers, Nebula mesh IP for `internal`) — or an explicit `ip_address`.
 
-Changes are staged in the platform database and reach the running HAProxy on the next
-config apply (see the `cloudops_load_balancer` caveats). There is no per-target GET
+Every change is applied to the running HAProxy before the resource is done (see the
+`cloudops_load_balancer` caveats). There is no per-target GET
 endpoint — the provider reads targets through the parent load balancer.
 
 ## Example Usage
@@ -76,9 +76,15 @@ terraform import cloudops_lb_target.web1 <lb-uuid>:<pool-uuid>:<target-uuid>
   disables it with a follow-up update. There is a brief window where the target is in
   rotation. If the follow-up fails, the target is kept in state (still enabled) and
   the apply errors, so the next apply converges.
-- **`server_id` cannot be unset.** The API's partial update skips null fields, so a
+- **`server_id` with an `ip_address` of your own:** it can be any address of that
+  server, also a second one CloudOps does not know. Never name the address of another of your
+  servers: the target would be shown on the wrong server, and CloudOps can refuse it. Leave `ip_address` out to use the server's address, or replace
+  the target with one that has only `ip_address`. When CloudOps moves the server to another
+  host, the target gets the server's main address.
+- **`server_id` cannot be unset.** The provider leaves empty fields out of an update, so a
   target cannot be detached from its server in place. The provider fails the plan
   with an explicit error — replace the resource (`terraform apply -replace=...`) to
   switch to a bare `ip_address`.
-- **Changes are staged.** Like all LB sub-resources, target changes are DB-only until
-  the load balancer's configuration is applied.
+- **Changes go live with the apply.** When HAProxy could not take the target change, the
+  apply ends with an error: the change is saved, and the previous configuration keeps
+  running.

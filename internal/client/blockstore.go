@@ -225,9 +225,8 @@ type BlockVolumeCreate struct {
 
 // BlockVolumeUpdate is the PATCH body. Only description/tags/iops_limit/
 // throughput_limit are honored (the schema also declares size_gb but the
-// route ignores it — resizes go through ResizeBlockVolume). A 0 limit is
-// stored as null (unlimited). QUIRK: the backend maps every validation error
-// on this route to HTTP 404.
+// route ignores it — resizes go through ResizeBlockVolume). The API
+// accepts only the saved limit, or 0 to remove it: nothing applies one.
 type BlockVolumeUpdate struct {
 	Description     *string            `json:"description,omitempty"`
 	Tags            *map[string]string `json:"tags,omitempty"`
@@ -305,9 +304,8 @@ func (c *Client) ListBlockVolumes(ctx context.Context, poolID string) ([]BlockVo
 	}
 }
 
-// ResizeBlockVolume grows a volume (shrinking is refused with 400). The API
-// applies the new size optimistically — size_bytes is updated as soon as the
-// host job launches, with no failure reconcile.
+// ResizeBlockVolume grows a volume (shrinking is refused with 400) and returns
+// once the host has done it.
 func (c *Client) ResizeBlockVolume(ctx context.Context, id string, sizeGB int64) (*BlockVolume, error) {
 	in := struct {
 		SizeGB int64 `json:"size_gb"`
@@ -316,13 +314,22 @@ func (c *Client) ResizeBlockVolume(ctx context.Context, id string, sizeGB int64)
 	if err := c.Do(ctx, http.MethodPost, "/api/block-storage/volumes/"+id+"/resize", nil, in, &out); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	v, err := c.WaitVolumeJob(ctx, id)
+	if err == nil && v.SizeBytes != sizeGB<<30 {
+		err = volumeJobError(v, "resized")
+	}
+	return v, err
 }
 
-// AttachBlockVolume attaches a volume to a VM or bare-metal server. The call
-// is sync-optimistic: the row flips to "attached" as soon as the host job(s)
-// launch. Transport (local vs iscsi) is auto-selected; per-attach CHAP
-// credentials are generated server-side and never returned.
+// AttachBlockVolume attaches a volume to a VM or bare-metal server. It
+// returns once the host job has ended: the volume is "attaching" until then, and
+// goes back to "available" with a message when the job failed. Transport (local
+// vs iscsi) is auto-selected; per-attach CHAP credentials are generated
+// server-side and never returned.
+//
+// With an error it returns the volume as last seen, or nil when the API refused.
+// One that still names the server may be attached, or become so: the caller must
+// remember it.
 func (c *Client) AttachBlockVolume(ctx context.Context, volumeID, targetServerID string) (*BlockVolume, error) {
 	in := struct {
 		TargetVMID string `json:"target_vm_id"`
@@ -331,17 +338,60 @@ func (c *Client) AttachBlockVolume(ctx context.Context, volumeID, targetServerID
 	if err := c.Do(ctx, http.MethodPost, "/api/block-storage/volumes/"+volumeID+"/attach", nil, in, &out); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	v, err := c.WaitVolumeJob(ctx, volumeID)
+	if v == nil {
+		v = &out
+	}
+	if err == nil && (v.Status != "attached" || v.AttachedToServerID == nil || *v.AttachedToServerID != targetServerID) {
+		err = volumeJobError(v, "attached")
+	}
+	return v, err
 }
 
-// DetachBlockVolume detaches a volume (sync-optimistic; requires status
-// "attached"). Disconnect/unexport jobs are launched best-effort.
+// DetachBlockVolume detaches a volume (requires status "attached") and returns
+// once the host job has ended. Until then the API refuses to delete the volume. A
+// failed job leaves the volume attached, with a message.
 func (c *Client) DetachBlockVolume(ctx context.Context, volumeID string) (*BlockVolume, error) {
 	var out BlockVolume
 	if err := c.Do(ctx, http.MethodPost, "/api/block-storage/volumes/"+volumeID+"/detach", nil, nil, &out); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	v, err := c.WaitVolumeJob(ctx, volumeID)
+	if IsNotFound(err) {
+		return &out, nil
+	}
+	if err == nil && v.AttachedToServerID != nil {
+		err = volumeJobError(v, "detached")
+	}
+	return v, err
+}
+
+// WaitVolumeJob waits until the volume's attach, detach or resize job has ended.
+// With an error it returns the volume as last seen, or nil.
+func (c *Client) WaitVolumeJob(ctx context.Context, id string) (*BlockVolume, error) {
+	var last *BlockVolume
+	err := WaitFor(ctx, deleteTimeout, 5*time.Second, "the job on block volume "+id,
+		func(ctx context.Context) (WaitState, error) {
+			v, err := c.GetBlockVolume(ctx, id)
+			if err != nil {
+				return WaitState{}, err
+			}
+			last = v
+			switch v.Status {
+			case "attaching", "detaching", "resizing":
+				return WaitState{Status: v.Status}, nil
+			}
+			return WaitState{Done: true}, nil
+		})
+	return last, err
+}
+
+func volumeJobError(v *BlockVolume, done string) error {
+	detail := "the host gave no reason"
+	if v.StatusMessage != nil && *v.StatusMessage != "" {
+		detail = *v.StatusMessage
+	}
+	return fmt.Errorf("block volume %s was not %s: %s", v.ID, done, detail)
 }
 
 // WaitForBlockVolumeAvailable polls the volume until it leaves "creating". It

@@ -24,7 +24,7 @@ resource "cloudops_virtual_machine" "worker" {
   name           = "worker-1"
   user           = "ubuntu"
   host_server_id = cloudops_server.host.id
-  os_image       = "ubuntu-24.04"
+  os_image       = "ubuntu-24.04-server.qcow2"
   ssh_key_id     = cloudops_ssh_key.ops.id
   network_id     = local.mgmt.id # IP auto-allocated from the network's range
   vcpus          = 2

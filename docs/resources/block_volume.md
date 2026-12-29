@@ -25,7 +25,7 @@ resource "cloudops_block_volume" "data" {
   size_gb = 100
 }
 
-# Encrypted volume with QoS limits and tags
+# Encrypted volume with tags
 resource "cloudops_block_volume" "db" {
   name        = "db-data"
   pool_id     = cloudops_storage_pool.tank.id
@@ -33,9 +33,6 @@ resource "cloudops_block_volume" "db" {
   description = "PostgreSQL data volume"
 
   encryption_enabled = true
-
-  iops_limit       = 4000
-  throughput_limit = 200
 
   tags = {
     role = "database"
@@ -64,11 +61,12 @@ resource "cloudops_volume_attachment" "db" {
 - `encryption_enabled` (Bool, Optional) Encrypt the zvol at rest. Defaults to
   `false`. **Create-only** — changing it forces a new volume.
 - `tags` (Map of String, Optional) Key/value tags.
-- `iops_limit` (Number, Optional) IOPS cap (>= 1). Unset means unlimited. Do not
-  use `0` — the API stores 0 as null, which would drift forever; the provider
-  rejects it at plan time.
-- `throughput_limit` (Number, Optional) Throughput cap (>= 1). Unset means
-  unlimited (same `0`-is-null rule as `iops_limit`).
+- `iops_limit` (Number, Optional, **deprecated**) Not applied: CloudOps does not
+  limit a volume's speed on the server. A value saved earlier may stay in the file;
+  a new or changed one is refused at plan time. Remove the line to remove the saved
+  value.
+- `throughput_limit` (Number, Optional, **deprecated**) Not applied, like
+  `iops_limit`.
 - `create_timeout_minutes` (Number, Optional) How long to wait for the volume to
   become `available` after create. Default `30`.
 
@@ -86,7 +84,8 @@ resource "cloudops_volume_attachment" "db" {
 - `status_message` (String) Human-readable detail for the current status.
 - `attached_to_server_id` (String) Server the volume is currently attached to
   (null when detached). Manage attachments with `cloudops_volume_attachment`.
-- `attachment_device` (String) Guest device name assigned on attach (e.g. `vdb`).
+- `attachment_device` (String) The slot asked of the hypervisor (e.g. `vdb`).
+  Do not use it in the server: the guest's `vdb` can be another volume.
 - `transport` (String) Attachment transport: `local` (same host) or `iscsi`
   (cross-host).
 - `export_iqn` (String) iSCSI target IQN (set only for `iscsi` transport).
@@ -100,7 +99,7 @@ terraform import cloudops_block_volume.data <volume-uuid>
 ```
 
 `create_timeout_minutes` is Terraform-only and imports as null. All other
-arguments (including `encryption_enabled` and the QoS limits) are read back from
+arguments (including `encryption_enabled` and a saved speed limit) are read back from
 the API.
 
 ## Caveats
@@ -110,15 +109,13 @@ the API.
   instead of an orphan. A creation-job launch failure still returns HTTP 201 with
   `status = "error"` — the provider surfaces this immediately via
   `status_message`.
-- **Resize is optimistic.** The grow action updates `size_bytes` as soon as the
-  host job launches, with **no failure reconcile** server-side — verify the guest
-  actually sees the new size before depending on it.
-- **QoS limits are applied by a follow-up PATCH** right after create (they are not
-  part of the create API). If the follow-up fails, the apply errors and the next
-  apply converges.
-- **The update API maps every validation error to HTTP 404.** The provider
-  validates `size_gb` (1-65536) and the QoS limits (>= 1) at plan time so you see
-  a real error message instead of a confusing "not found" at apply.
+- **Resize waits for the host.** When it fails, the apply ends with the host's reason and
+  the volume keeps its previous size.
+- **Speed limits are not applied.** CloudOps does not limit a volume's speed on the
+  server. Provider 0.4.0 and older still accept `iops_limit` or `throughput_limit` for
+  a new volume: they create the volume and are then refused by the API, which leaves
+  the volume out of the state. The next apply fails because the name is taken. Remove
+  the lines, then import the volume or delete it in the console.
 - **Clearing `description` reads back as null.** The API cannot store a null
   description directly, so the provider clears it by sending an empty string,
   which the API normalizes back to null. Never set `description = ""` yourself —

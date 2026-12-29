@@ -3,7 +3,7 @@ terraform {
   required_providers {
     cloudops = {
       source  = "cloud-ops-io/cloudops"
-      version = "~> 0.4"
+      version = "~> 0.5"
     }
   }
 }

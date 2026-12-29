@@ -2,14 +2,14 @@ terraform {
   required_providers {
     cloudops = {
       source  = "cloud-ops-io/cloudops"
-      version = "~> 0.4"
+      version = "~> 0.5"
     }
   }
 }
 
 # Credentials come from the environment in real use:
 #   CLOUDOPS_ENDPOINT  = https://<tenant>.cloud-ops.io
-#   CLOUDOPS_API_TOKEN = cop_...   (IAM -> API tokens)
+#   CLOUDOPS_API_TOKEN = cop_...   (Developers -> API Tokens)
 provider "cloudops" {}
 
 variable "deploy_public_key" {

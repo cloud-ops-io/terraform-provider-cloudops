@@ -33,6 +33,7 @@ var (
 	_ resource.ResourceWithConfigure      = &DBInstanceResource{}
 	_ resource.ResourceWithImportState    = &DBInstanceResource{}
 	_ resource.ResourceWithValidateConfig = &DBInstanceResource{}
+	_ resource.ResourceWithModifyPlan     = &DBInstanceResource{}
 )
 
 func init() { registerResource(NewDBInstanceResource) }
@@ -144,10 +145,9 @@ func (r *DBInstanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 		MarkdownDescription: "**Beta** — A managed database instance (PostgreSQL, MySQL, MariaDB, or " +
 			"Redis-compatible Valkey) provisioned on a tenant server. Creation is asynchronous: the " +
 			"provider polls until the instance reaches `available` (or `failed`). Most attributes are " +
-			"immutable and force replacement; only `instance_class`, `storage.size_gb` (grow-only), " +
-			"`backup_target.retention_days`, the maintenance/backup windows, `auto_minor_version_upgrade`, " +
-			"and `parameter_group` update in place — and updates are metadata-only today (no live engine " +
-			"resize). Destroying the instance destroys its data (final snapshots are not supported yet).",
+			"immutable and force replacement; `backup_target` and `preferred_backup_window` update in " +
+			"place. A database uses the CPU, memory and disk space of its server: `instance_class` and " +
+			"`storage.size_gb` limit nothing and cannot be changed later. Destroying the instance destroys its data (final snapshots are not supported yet).",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				MarkdownDescription: "Instance identifier (UUID).",
@@ -167,8 +167,10 @@ func (r *DBInstanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"engine_version": schema.StringAttribute{
-				MarkdownDescription: "Engine version (postgresql: 16/15/14/13, mysql: 8.0/5.7, " +
-					"mariadb: 11.4/11.2/10.11, redis: 7.2/7.0). Defaults to the newest. Forces " +
+				MarkdownDescription: "Engine version (postgresql: 16/15/14/13, mysql: 8.0, " +
+					"mariadb: 11.4/10.11, redis: 7.2). Defaults to postgresql 16, mysql 8.0, mariadb 11.4, redis 7.2. " +
+					"On a host with Ubuntu 26.04: mysql 8.4 and mariadb 11.8, once CloudOps offers them for your " +
+					"tenant. The API refuses a version it does not offer and lists those it does. Forces " +
 					"replacement when changed.",
 				Optional: true,
 				Computed: true,
@@ -178,62 +180,66 @@ func (r *DBInstanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				},
 			},
 			"instance_class": schema.StringAttribute{
-				MarkdownDescription: "Named size: `db.small` (2/4GB), `db.medium` (4/8GB), `db.large` " +
-					"(8/16GB), `db.xlarge` (16/32GB). Updatable in place, but the change is metadata-only " +
-					"today — no live resize happens on the host.",
-				Required: true,
+				MarkdownDescription: "A saved label (`db.small`, `db.medium`, `db.large`, `db.xlarge`) that " +
+					"limits nothing: the database uses the CPU and memory of its server. Leave it out for a " +
+					"new database. Another value for an existing one is refused.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"storage": schema.SingleNestedAttribute{
-				MarkdownDescription: "Data volume spec. Everything except `size_gb` forces replacement.",
+				MarkdownDescription: dbDataPlace,
 				Required:            true,
 				Attributes: map[string]schema.Attribute{
 					"size_gb": schema.Int64Attribute{
-						MarkdownDescription: "Volume size in GB (1-65536). Grow-only: shrinking is " +
-							"rejected by the API. Growing updates in place (metadata-only, no live " +
-							"volume resize yet).",
+						MarkdownDescription: "A saved number (1-65536) that limits nothing: the database uses " +
+							"the disk space of its server. Another value for an existing database is refused.",
 						Required: true,
 					},
 					"preset": schema.StringAttribute{
-						MarkdownDescription: "Storage preset: `standard`, `reliable`, `portable`, or " +
-							"`advanced`. Defaults to `standard`. Forces replacement.",
-						Optional:      true,
-						Computed:      true,
-						Default:       stringdefault.StaticString("standard"),
-						PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+						MarkdownDescription: "Has no effect. " + dbDataPlace,
+						DeprecationMessage:  "Nothing on the server reads this setting. " + dbRemoveSafely,
+						Optional:            true,
+						Computed:            true,
+						PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 					},
 					"backend": schema.StringAttribute{
-						MarkdownDescription: "Storage backend: `local`, `zfs`, or `iscsi`. Defaults to " +
-							"`local`. `zfs`/`iscsi` require `pool_id` (unless preset is `advanced`); " +
-							"`iscsi` also requires `storage_host_id`. Forces replacement.",
-						Optional:      true,
-						Computed:      true,
-						Default:       stringdefault.StaticString("local"),
-						PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+						MarkdownDescription: "Has no effect: neither `zfs` nor `iscsi` was ever set up. " + dbDataPlace,
+						DeprecationMessage:  "Nothing on the server reads this setting. " + dbRemoveSafely,
+						Optional:            true,
+						Computed:            true,
+						PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 					},
 					"storage_type": schema.StringAttribute{
-						MarkdownDescription: "Media type: `ssd`, `nvme`, or `hdd`. Defaults to `ssd`. " +
-							"Forces replacement.",
-						Optional:      true,
-						Computed:      true,
-						Default:       stringdefault.StaticString("ssd"),
-						PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+						MarkdownDescription: "Has no effect. " + dbDataPlace,
+						DeprecationMessage:  "Nothing on the server reads this setting. " + dbRemoveSafely,
+						Optional:            true,
+						Computed:            true,
+						PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 					},
 					"pool_id": schema.StringAttribute{
-						MarkdownDescription: "Storage pool for `zfs`/`iscsi` backends. Forces replacement.",
+						MarkdownDescription: "Has no effect. " + dbDataPlace,
+						DeprecationMessage:  "Nothing on the server reads this setting. " + dbRemoveSafely,
 						Optional:            true,
-						PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+						Computed:            true,
+						PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 					},
 					"storage_host_id": schema.StringAttribute{
-						MarkdownDescription: "Storage host for the `iscsi` backend. Forces replacement.",
+						MarkdownDescription: "Has no effect. " + dbDataPlace,
+						DeprecationMessage:  "Nothing on the server reads this setting. " + dbRemoveSafely,
 						Optional:            true,
-						PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+						Computed:            true,
+						PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 					},
 					"data_dir": schema.StringAttribute{
 						MarkdownDescription: "Engine data directory on the host. Server default is " +
 							"`/var/lib/cloudops/db/{name}` (applied at provision time, not reflected " +
-							"here). Only honoured by PostgreSQL and Valkey. Forces replacement.",
+							"here). Only PostgreSQL and Valkey use it; MySQL and MariaDB always use " +
+							"`/var/lib/mysql`, so it is refused for a new one. Another folder forces " +
+							"replacement and deletes the data. " + dbRemoveSafely,
 						Optional:      true,
-						PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+						Computed:      true,
+						PlanModifiers: []planmodifier.String{dbKeepSavedFolder{}, stringplanmodifier.RequiresReplace()},
 					},
 				},
 			},
@@ -396,11 +402,13 @@ func (r *DBInstanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"preferred_maintenance_window": schema.StringAttribute{
-				MarkdownDescription: "Maintenance window (free text, e.g. `sun:05:00-sun:06:00` — the " +
-					"default). Updatable in place; not acted on by anything server-side yet.",
-				Optional: true,
-				Computed: true,
-				Default:  stringdefault.StaticString("sun:05:00-sun:06:00"),
+				MarkdownDescription: "Has no effect: CloudOps does not install database updates by " +
+					"itself. A value saved earlier may stay; a new or changed one is refused. Remove " +
+					"the line to remove the saved value.",
+				DeprecationMessage: "Nothing reads this setting. Remove the line.",
+				Optional:           true,
+				Computed:           true,
+				Default:            stringdefault.StaticString(dbDefaultMaintenanceWindow),
 			},
 			"preferred_backup_window": schema.StringAttribute{
 				MarkdownDescription: "Backup window (free text). Server default `03:00-04:00`. The API " +
@@ -411,19 +419,21 @@ func (r *DBInstanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Default:  stringdefault.StaticString("03:00-04:00"),
 			},
 			"auto_minor_version_upgrade": schema.BoolAttribute{
-				MarkdownDescription: "Defaults to `true`. Updatable in place; not acted on by anything " +
-					"server-side yet.",
-				Optional: true,
-				Computed: true,
-				Default:  booldefault.StaticBool(true),
+				MarkdownDescription: "Has no effect: CloudOps does not install database updates by " +
+					"itself. A value saved earlier may stay; a new or changed one is refused.",
+				DeprecationMessage: "Nothing reads this setting. Remove the line.",
+				Optional:           true,
+				Computed:           true,
+				Default:            booldefault.StaticBool(true),
 			},
 			"parameter_group": schema.StringAttribute{
-				MarkdownDescription: "Parameter group label. Server-set to `default.{engine}{version}` on " +
-					"create; free text (no parameter-group entity exists yet). A custom value set at " +
-					"create is applied by a follow-up PATCH after provisioning. Updatable in place.",
-				Optional:      true,
-				Computed:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				MarkdownDescription: "Has no effect: parameters cannot be changed through CloudOps. The " +
+					"server saves `default.{engine}{version}`. A value saved earlier may stay; set the " +
+					"default to remove it. A new or changed value is refused.",
+				DeprecationMessage: "Nothing reads this setting. Remove the line.",
+				Optional:           true,
+				Computed:           true,
+				PlanModifiers:      []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"create_timeout_minutes": schema.Int64Attribute{
 				MarkdownDescription: "Minutes to wait for the instance to become `available` after " +
@@ -485,15 +495,15 @@ func (r *DBInstanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Computed:            true,
 			},
 			"vcpus": schema.Int64Attribute{
-				MarkdownDescription: "vCPUs derived from `instance_class`.",
+				MarkdownDescription: "Follows `instance_class`; limits nothing.",
 				Computed:            true,
 			},
 			"ram_mb": schema.Int64Attribute{
-				MarkdownDescription: "RAM in MB derived from `instance_class`.",
+				MarkdownDescription: "Follows `instance_class`; limits nothing.",
 				Computed:            true,
 			},
 			"allocated_storage_gb": schema.Int64Attribute{
-				MarkdownDescription: "Allocated storage in GB (mirrors `storage.size_gb`).",
+				MarkdownDescription: "Mirrors `storage.size_gb`; limits nothing.",
 				Computed:            true,
 			},
 			"storage_type": schema.StringAttribute{
@@ -603,6 +613,150 @@ func (r *DBInstanceResource) ValidateConfig(ctx context.Context, req resource.Va
 	}
 }
 
+const (
+	dbDefaultMaintenanceWindow = "sun:05:00-sun:06:00"
+	// Sent when the file names no class: an API from before 2026-12-28 needs one.
+	dbDefaultClass = "db.medium"
+)
+
+// refuseUnusedDBSettings: nothing on the server reads these three, so besides the
+// server's defaults only the value an instance already carries is accepted. saved
+// is nil for a new instance, also for the one a replacement creates.
+func refuseUnusedDBSettings(diags *diag.Diagnostics, plan, saved *dbInstanceResourceModel) {
+	refuse := func(name, why string) {
+		diags.AddAttributeError(path.Root(name), "This setting has no effect",
+			fmt.Sprintf("%s, so %s would only be saved. Remove it from the configuration.", why, name))
+	}
+	const noUpdates = "CloudOps does not install database updates by itself"
+	if w := plan.PreferredMaintenanceWindow; !w.IsNull() && !w.IsUnknown() &&
+		w.ValueString() != dbDefaultMaintenanceWindow &&
+		(saved == nil || !w.Equal(saved.PreferredMaintenanceWindow)) {
+		refuse("preferred_maintenance_window", noUpdates)
+	}
+	if a := plan.AutoMinorVersionUpgrade; !a.IsNull() && !a.IsUnknown() && !a.ValueBool() &&
+		(saved == nil || !a.Equal(saved.AutoMinorVersionUpgrade)) {
+		refuse("auto_minor_version_upgrade", noUpdates)
+	}
+	if g := plan.ParameterGroup; !g.IsNull() && !g.IsUnknown() && (saved == nil ||
+		(!g.Equal(saved.ParameterGroup) &&
+			g.ValueString() != "default."+saved.Engine.ValueString()+saved.EngineVersion.ValueString())) {
+		refuse("parameter_group", "Parameters cannot be changed through CloudOps")
+	}
+}
+
+// refuseDBResize: class and size are saved labels, so another value for an existing
+// instance would look like a resize and do nothing.
+func refuseDBResize(diags *diag.Diagnostics, plan, state *dbInstanceResourceModel) {
+	refuse := func(p path.Path) {
+		diags.AddAttributeError(p, "A database cannot be resized here",
+			"A database uses the CPU, memory and disk space of the server it runs on, and this value "+
+				"limits none of them. Put the saved value back. To give the database more, give its "+
+				"server more, or restore a backup to a new database on a larger one.")
+	}
+	if c := plan.InstanceClass; !c.IsNull() && !c.IsUnknown() && !c.Equal(state.InstanceClass) {
+		refuse(path.Root("instance_class"))
+	}
+	if plan.Storage != nil && state.Storage != nil && !plan.Storage.SizeGB.IsUnknown() &&
+		!plan.Storage.SizeGB.Equal(state.Storage.SizeGB) {
+		refuse(path.Root("storage").AtName("size_gb"))
+	}
+}
+
+// dbDataPlace is said of the whole storage block: only data_dir reaches the server.
+const dbDataPlace = "The data is on the own disk of the server the database runs on. A value saved " +
+	"earlier may stay; a new or changed one is refused. " + dbRemoveSafely
+
+// dbRemoveSafely goes with every advice to take a line out of the storage block. Whoever
+// reads it runs 0.5.0, but the same file may also run elsewhere, on an older version.
+const dbRemoveSafely = "Before you remove the line, run `terraform init -upgrade` everywhere this file is " +
+	"used: provider versions before 0.5.0 replace the database and delete its data, this one keeps it when the line is removed."
+
+// dbKeepSavedFolder plans the saved data folder (or none) when the file names none.
+// Removing the line, above all the useless one of a MySQL database, would otherwise
+// replace the database and delete its data.
+type dbKeepSavedFolder struct{}
+
+func (dbKeepSavedFolder) Description(context.Context) string {
+	return "Keeps the saved folder when the configuration names none."
+}
+
+func (m dbKeepSavedFolder) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (dbKeepSavedFolder) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.ConfigValue.IsNull() {
+		resp.PlanValue = req.StateValue
+	}
+}
+
+// refuseDBStorageChoices: the storage type, the pool and the disk type were saved and
+// never set up. They used to force a replacement, so taking the useless line out of a
+// file would have deleted the database; now a missing line keeps the saved value.
+func refuseDBStorageChoices(diags *diag.Diagnostics, plan, saved *dbInstanceResourceModel) {
+	if plan.Storage == nil {
+		return
+	}
+	old := dbInstanceStorageModel{
+		Preset: types.StringValue("standard"), Backend: types.StringValue("local"), StorageType: types.StringValue("ssd"),
+	}
+	if saved != nil && saved.Storage != nil {
+		old = *saved.Storage
+	}
+	for _, a := range []struct {
+		name      string
+		want, old types.String
+	}{
+		{"preset", plan.Storage.Preset, old.Preset},
+		{"backend", plan.Storage.Backend, old.Backend},
+		{"storage_type", plan.Storage.StorageType, old.StorageType},
+		{"pool_id", plan.Storage.PoolID, old.PoolID},
+		{"storage_host_id", plan.Storage.StorageHostID, old.StorageHostID},
+	} {
+		if saved == nil && a.name == "preset" && a.want.ValueString() == "advanced" {
+			continue // the server's own disk too; it only used to go with data_dir
+		}
+		if !a.want.IsNull() && !a.want.IsUnknown() && !a.want.Equal(a.old) {
+			diags.AddAttributeError(path.Root("storage").AtName(a.name), "This storage choice is not set up",
+				fmt.Sprintf("CloudOps keeps a database on the own disk of its server, whatever %s says, so it "+
+					"would only be saved. Set a backup_target outside that server to protect the data, and "+
+					"take this setting out. %s", a.name, dbRemoveSafely))
+		}
+	}
+	engine, dir := plan.Engine.ValueString(), plan.Storage.DataDir
+	if (engine == "mysql" || engine == "mariadb") && dir.ValueString() != "" && !dir.Equal(old.DataDir) {
+		diags.AddAttributeError(path.Root("storage").AtName("data_dir"), "This storage choice is not set up",
+			"MySQL and MariaDB keep their data in /var/lib/mysql. A folder of your own works for "+
+				"PostgreSQL and Valkey only, so take data_dir out. "+dbRemoveSafely)
+	}
+}
+
+// ModifyPlan refuses settings without effect while planning, before anything is
+// created: the API would refuse them only once the instance exists.
+func (r *DBInstanceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return // destroy
+	}
+	var plan dbInstanceResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if req.State.Raw.IsNull() {
+		refuseUnusedDBSettings(&resp.Diagnostics, &plan, nil)
+		refuseDBStorageChoices(&resp.Diagnostics, &plan, nil)
+		return
+	}
+	var state dbInstanceResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	refuseUnusedDBSettings(&resp.Diagnostics, &plan, &state)
+	refuseDBResize(&resp.Diagnostics, &plan, &state)
+	refuseDBStorageChoices(&resp.Diagnostics, &plan, &state)
+}
+
 func (r *DBInstanceResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan dbInstanceResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -610,36 +764,46 @@ func (r *DBInstanceResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
+	// Again for a value that was not known while planning: before anything exists.
+	refuseUnusedDBSettings(&resp.Diagnostics, &plan, nil)
+	refuseDBStorageChoices(&resp.Diagnostics, &plan, nil)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	// dbInstanceSetState overwrites the plan model with API values below, so
-	// capture the modify-only planned values before that happens.
+	// capture the modify-only planned value before that happens.
 	wantBackupWindow := plan.PreferredBackupWindow
-	wantParameterGroup := plan.ParameterGroup
 
 	create := client.DBInstanceCreate{
-		Name:                       plan.Name.ValueString(),
-		Engine:                     plan.Engine.ValueString(),
-		EngineVersion:              dbStringPtr(plan.EngineVersion),
-		InstanceClass:              plan.InstanceClass.ValueString(),
-		HostServerID:               dbStringPtr(plan.HostServerID),
-		StandbyHostServerID:        dbStringPtr(plan.StandbyHostServerID),
-		NetworkID:                  dbStringPtr(plan.NetworkID),
-		PubliclyAccessible:         plan.PubliclyAccessible.ValueBool(),
-		MultiAZ:                    plan.MultiAZ.ValueBool(),
-		MasterUsername:             plan.MasterUsername.ValueString(),
-		MasterPassword:             plan.MasterPassword.ValueString(),
-		InitialDatabase:            dbStringPtr(plan.InitialDatabase),
-		PreferredMaintenanceWindow: dbStringPtr(plan.PreferredMaintenanceWindow),
-		AutoMinorVersionUpgrade:    ptr(plan.AutoMinorVersionUpgrade.ValueBool()),
+		Name:                plan.Name.ValueString(),
+		Engine:              plan.Engine.ValueString(),
+		EngineVersion:       dbStringPtr(plan.EngineVersion),
+		InstanceClass:       dbDefaultClass,
+		HostServerID:        dbStringPtr(plan.HostServerID),
+		StandbyHostServerID: dbStringPtr(plan.StandbyHostServerID),
+		NetworkID:           dbStringPtr(plan.NetworkID),
+		PubliclyAccessible:  plan.PubliclyAccessible.ValueBool(),
+		MultiAZ:             plan.MultiAZ.ValueBool(),
+		MasterUsername:      plan.MasterUsername.ValueString(),
+		MasterPassword:      plan.MasterPassword.ValueString(),
+		InitialDatabase:     dbStringPtr(plan.InitialDatabase),
+	}
+	if c := plan.InstanceClass; !c.IsNull() && !c.IsUnknown() {
+		create.InstanceClass = c.ValueString()
 	}
 	if plan.Storage != nil {
+		preset := "standard"
+		if plan.Storage.Preset.ValueString() == "advanced" {
+			preset = "advanced"
+		}
 		create.Storage = client.DBDataVolumeSpec{
-			Preset:        plan.Storage.Preset.ValueString(),
-			Backend:       plan.Storage.Backend.ValueString(),
-			SizeGB:        int(plan.Storage.SizeGB.ValueInt64()),
-			StorageType:   plan.Storage.StorageType.ValueString(),
-			PoolID:        dbStringPtr(plan.Storage.PoolID),
-			StorageHostID: dbStringPtr(plan.Storage.StorageHostID),
-			DataDir:       dbStringPtr(plan.Storage.DataDir),
+			// The only choices refuseDBStorageChoices lets through.
+			Preset:      preset,
+			Backend:     "local",
+			StorageType: "ssd",
+			SizeGB:      int(plan.Storage.SizeGB.ValueInt64()),
+			DataDir:     dbStringPtr(plan.Storage.DataDir),
 		}
 	}
 	if plan.BackupTarget != nil {
@@ -687,23 +851,18 @@ func (r *DBInstanceResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
-	// preferred_backup_window and parameter_group are modify-only server-side:
-	// apply configured non-default values with a follow-up PATCH now that the
-	// instance is stable.
+	// preferred_backup_window is modify-only server-side: apply a configured
+	// non-default value with a follow-up PATCH now that the instance is stable.
 	var mod client.DBInstanceModify
 	if !wantBackupWindow.IsUnknown() && !wantBackupWindow.IsNull() &&
 		wantBackupWindow.ValueString() != final.PreferredBackupWindow {
 		mod.PreferredBackupWindow = ptr(wantBackupWindow.ValueString())
 	}
-	if !wantParameterGroup.IsUnknown() && !wantParameterGroup.IsNull() &&
-		wantParameterGroup.ValueString() != final.ParameterGroup {
-		mod.ParameterGroup = ptr(wantParameterGroup.ValueString())
-	}
 	if !mod.IsEmpty() {
 		final, err = r.client.ModifyDBInstance(ctx, created.ID, mod)
 		if err != nil {
 			resp.Diagnostics.AddError("Failed to apply post-create settings",
-				"The instance was provisioned but setting preferred_backup_window/parameter_group failed: "+err.Error())
+				"The instance was provisioned but setting preferred_backup_window failed: "+err.Error())
 			return
 		}
 	}
@@ -750,11 +909,10 @@ func (r *DBInstanceResource) Update(ctx context.Context, req resource.UpdateRequ
 	}
 
 	var mod client.DBInstanceModify
-	if !plan.InstanceClass.Equal(state.InstanceClass) {
-		mod.InstanceClass = ptr(plan.InstanceClass.ValueString())
-	}
-	if plan.Storage != nil && (state.Storage == nil || !plan.Storage.SizeGB.Equal(state.Storage.SizeGB)) {
-		mod.AllocatedStorageGB = ptr(int(plan.Storage.SizeGB.ValueInt64()))
+	// Again for a value that was not known while planning.
+	refuseDBResize(&resp.Diagnostics, &plan, &state)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 	keyResent := !plan.BackupCredentialsWOVersion.Equal(state.BackupCredentialsWOVersion)
 	if plan.BackupTarget != nil && (keyResent || dbBackupTargetMoved(plan.BackupTarget, state.BackupTarget)) {

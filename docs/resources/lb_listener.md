@@ -10,8 +10,8 @@ description: |-
 A frontend listener (port + protocol) on a `cloudops_load_balancer`. Traffic that no
 `cloudops_lb_rule` matches is sent to the listener's `default_pool_id`.
 
-Changes are staged in the platform database and reach the running HAProxy on the next
-config apply (see the `cloudops_load_balancer` caveats). There is no per-listener GET
+Every change is applied to the running HAProxy before the resource is done (see the
+`cloudops_load_balancer` caveats). There is no per-listener GET
 endpoint — the provider reads listeners through the parent load balancer.
 
 ## Example Usage
@@ -91,7 +91,7 @@ configuration export writes such a listener, with a comment saying so.
   certificate with an immediate follow-up update. If that follow-up fails, the
   listener is kept in state (without the certificate) and the apply errors, so the
   next apply converges.
-- **Optional fields cannot be unset.** The API's partial update skips null fields, so
+- **Optional fields cannot be unset.** The provider leaves empty fields out of an update, so
   `ssl_cert`, `ssl_key`, `ssl_certificate_id`, `max_connections`, `rate_limit_rps`,
   and `rate_limit_burst` can never be cleared back to null in place. The provider
   fails the plan with an explicit error instead of silently keeping the old value —
@@ -100,5 +100,6 @@ configuration export writes such a listener, with a comment saying so.
 - **Write-only TLS material.** `ssl_cert`/`ssl_key` are never returned by the API;
   state keeps the last values Terraform applied. Rotating them out-of-band is
   invisible to Terraform until the config changes.
-- **Changes are staged.** Like all LB sub-resources, listener changes are DB-only
-  until the load balancer's configuration is applied.
+- **Changes go live with the apply.** When HAProxy could not take the listener change, the
+  apply ends with an error: the change is saved, and the previous configuration keeps
+  running.

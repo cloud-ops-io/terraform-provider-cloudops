@@ -52,8 +52,8 @@ func (r *VolumeAttachmentResource) Metadata(_ context.Context, req resource.Meta
 func (r *VolumeAttachmentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Attaches a `cloudops_block_volume` to a VM or bare-metal server. " +
-			"The API flips the volume to `attached` optimistically (it does not wait for the host " +
-			"job to finish), transport is auto-selected (`local` same-host, `iscsi` cross-host), " +
+			"Attaching and detaching wait until the host has done it, and a failure is an error with " +
+			"the host's reason. Transport is auto-selected (`local` same-host, `iscsi` cross-host), " +
 			"and for iSCSI the per-attach CHAP credentials are generated server-side and **never " +
 			"returned** — they are ephemeral and not part of Terraform state. Any change forces a " +
 			"detach + attach (replacement).",
@@ -77,8 +77,9 @@ func (r *VolumeAttachmentResource) Schema(_ context.Context, _ resource.SchemaRe
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"attachment_device": schema.StringAttribute{
-				MarkdownDescription: "Guest device auto-assigned on attach (next free `vdb`..`vdz`).",
-				Computed:            true,
+				MarkdownDescription: "The slot asked of the hypervisor (next free `vdb`..`vdz`). Do not use it in the " +
+					"server: the guest names its disks in the order they arrive, so its `vdb` can be another volume.",
+				Computed: true,
 			},
 			"transport": schema.StringAttribute{
 				MarkdownDescription: "`local` (volume and server share a host) or `iscsi` (cross-host).",
@@ -119,7 +120,11 @@ func (r *VolumeAttachmentResource) Create(ctx context.Context, req resource.Crea
 	vol, err := r.client.AttachBlockVolume(ctx, plan.VolumeID.ValueString(), plan.ServerID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to attach volume", err.Error())
-		return
+		if vol == nil || vol.AttachedToServerID == nil {
+			return
+		}
+		// Accepted, and the wait broke off. Kept in state (as tainted), so that the
+		// next run detaches it instead of not knowing about it.
 	}
 	setVolumeAttachmentState(&plan, vol)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -166,7 +171,8 @@ func (r *VolumeAttachmentResource) Delete(ctx context.Context, req resource.Dele
 
 	// The detach action 400s unless the volume is attached — check first so a
 	// volume detached (or deleted) out of band destroys cleanly.
-	vol, err := r.client.GetBlockVolume(ctx, state.VolumeID.ValueString())
+	// An earlier run may have broken off while the host was still at it.
+	vol, err := r.client.WaitVolumeJob(ctx, state.VolumeID.ValueString())
 	if err != nil {
 		if client.IsNotFound(err) {
 			return

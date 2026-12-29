@@ -2,6 +2,7 @@ package provider
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -65,6 +66,10 @@ resource "cloudops_virtual_machine" "test" {
 					"create_timeout_minutes",
 					"delete_timeout_minutes",
 				},
+			},
+			{ // Sizes taken out of the config: the VM keeps them, nothing to update
+				Config:   strings.NewReplacer("vcpus   = 2", "", "ram_mb  = 2048", "", "disk_gb = 20", "").Replace(config("vm01", 2)),
+				PlanOnly: true,
 			},
 			{ // In-place update: rename + spec bump (DB-only resize)
 				Config: config("vm01-renamed", 4),

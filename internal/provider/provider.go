@@ -54,7 +54,7 @@ func (p *CloudOpsProvider) Schema(_ context.Context, _ provider.SchemaRequest, r
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manage Cloud-Ops tenant infrastructure — servers, VMs, networking, " +
 			"storage, databases, and IAM — declaratively. Authenticate with a tenant API token " +
-			"(create one under IAM → API tokens, or `POST /api/iam/api-tokens`). Marketplace " +
+			"(create one under Developers → API Tokens, or `POST /api/iam/api-tokens`). Marketplace " +
 			"listings are managed on the control plane with an org API token " +
 			"(`control_plane_token`); a configuration that only manages listings needs no tenant " +
 			"`endpoint` or `token`.",
@@ -139,7 +139,7 @@ func (p *CloudOpsProvider) Configure(ctx context.Context, req provider.Configure
 				"manages marketplace listings needs `control_plane_token` (or CLOUDOPS_CP_TOKEN) instead.")
 		resp.Diagnostics.AddAttributeError(path.Root("token"), "Missing API token",
 			"Set the provider `token` attribute or the CLOUDOPS_API_TOKEN environment variable. "+
-				"Create a token under IAM → API tokens in the tenant console.")
+				"Create a token under Developers → API Tokens in the tenant console.")
 		return
 	}
 

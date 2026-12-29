@@ -2,7 +2,10 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -14,8 +17,23 @@ type WaitState struct {
 	Status string
 }
 
+// waitMisses is how many polls in a row may get no proper answer before a wait
+// gives up. Each poll has tried several times itself.
+const waitMisses = 5
+
+// noAnswer: the request did not get through, or the API was not able to answer.
+// It says nothing about the object that is waited for.
+func noAnswer(err error) bool {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode >= 500 || apiErr.StatusCode == http.StatusTooManyRequests
+	}
+	var urlErr *url.Error
+	return errors.As(err, &urlErr)
+}
+
 // WaitFor polls until poll reports Done, the context is canceled, or timeout
-// elapses. Async resources (server provisioning, VM builds, volume attach,
+// elapses. A few polls without an answer do not end it. Async resources (server provisioning, VM builds, volume attach,
 // database creation) share this instead of hand-rolling loops.
 func WaitFor(ctx context.Context, timeout, interval time.Duration, what string, poll func(ctx context.Context) (WaitState, error)) error {
 	if interval <= 0 {
@@ -24,6 +42,7 @@ func WaitFor(ctx context.Context, timeout, interval time.Duration, what string, 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var last WaitState
+	misses := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("waiting for %s (last status: %q): %w", what, last.Status, err)
@@ -33,12 +52,15 @@ func WaitFor(ctx context.Context, timeout, interval time.Duration, what string, 
 			return fmt.Errorf("waiting for %s (last status: %q): %w", what, state.Status, ctx.Err())
 		}
 		if err != nil {
-			return err
+			if misses++; misses > waitMisses || !noAnswer(err) {
+				return err
+			}
+		} else {
+			if state.Done {
+				return nil
+			}
+			misses, last = 0, state
 		}
-		if state.Done {
-			return nil
-		}
-		last = state
 		t := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
@@ -49,7 +71,7 @@ func WaitFor(ctx context.Context, timeout, interval time.Duration, what string, 
 	}
 }
 
-// deleteTimeout bounds the wait for a host-side delete.
+// deleteTimeout bounds the wait for a host-side storage job.
 const deleteTimeout = 30 * time.Minute
 
 // waitGone polls until get answers "not found". Storage deletes return 204 while

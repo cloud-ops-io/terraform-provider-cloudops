@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -80,8 +81,8 @@ func (r *VirtualMachineResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"asynchronous: the platform launches a provisioning job (cloud-init + virt-install) and " +
 			"Terraform waits until the VM reports `running` (see `create_timeout_minutes`). The injected " +
 			"SSH key is the **sole** credential — password auth is disabled in cloud-init. " +
-			"\n\n-> The platform currently has **no power on/off/reboot API** for VMs — power control " +
-			"is done through automation job templates. There is also no live resize: changing " +
+			"\n\n-> This resource does not start, stop or reboot a VM; use `POST /api/servers/{id}/power` " +
+			"for that. It does not resize a running VM either: changing " +
 			"`vcpus`/`ram_mb`/`disk_gb`/`os_image` updates the stored spec only and does not touch the " +
 			"running VM until it is re-provisioned outside Terraform.",
 		Attributes: map[string]schema.Attribute{
@@ -149,16 +150,22 @@ func (r *VirtualMachineResource) Schema(_ context.Context, _ resource.SchemaRequ
 				Optional: true,
 			},
 			"vcpus": schema.Int64Attribute{
-				MarkdownDescription: "Virtual CPUs. Post-create changes update the stored spec only (no live resize).",
+				MarkdownDescription: "Virtual CPUs; 2 when not set. Fixed at creation: the API refuses a change.",
 				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"ram_mb": schema.Int64Attribute{
-				MarkdownDescription: "RAM in MB. Post-create changes update the stored spec only (no live resize).",
+				MarkdownDescription: "RAM in MB; 2048 when not set. Fixed at creation: the API refuses a change.",
 				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"disk_gb": schema.Int64Attribute{
-				MarkdownDescription: "Disk in GB. Post-create changes update the stored spec only (no live resize).",
+				MarkdownDescription: "Disk in GB; 20 when not set. Fixed here at creation: the API refuses a change, and growing it is a separate action in the console.",
 				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"network_bridge": schema.StringAttribute{
 				MarkdownDescription: "Host bridge interface name (max 15 chars). Overridden by " +

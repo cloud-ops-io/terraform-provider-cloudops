@@ -19,7 +19,7 @@ terraform {
   required_providers {
     cloudops = {
       source  = "cloud-ops-io/cloudops"
-      version = "~> 0.4"
+      version = "~> 0.5"
     }
   }
 }
@@ -27,7 +27,7 @@ terraform {
 provider "cloudops" {
   # Or set CLOUDOPS_ENDPOINT / CLOUDOPS_API_TOKEN
   endpoint = "https://acme.cloud-ops.io"
-  token    = var.cloudops_token # cop_..., create under IAM -> API tokens
+  token    = var.cloudops_token # cop_..., create under Developers -> API Tokens
 }
 ```
 
@@ -37,7 +37,7 @@ Marketplace listings (`cloudops_marketplace_listing`, `cloudops_marketplace_ssh_
 needs no tenant `endpoint`/`token`. See [docs/index.md](docs/index.md#marketplace-listings-org-api-token)
 and [examples/marketplace-listing](examples/marketplace-listing/main.tf).
 
-Create an API token: tenant console → IAM → API tokens, or
+Create an API token: tenant console → Developers → API Tokens, or
 `POST /api/iam/api-tokens` with your session. The token is shown once; it inherits at most
 your org role and can be scoped lower (e.g. a `member` token for CI). Treat it like a
 password — revoke via `DELETE /api/iam/api-tokens/{id}`.
@@ -52,6 +52,12 @@ same provider, so moving is a `source` change. Set `source = "cloud-ops-io/cloud
 terraform state replace-provider cloud-ops.io/cloud-ops/cloudops cloud-ops-io/cloudops
 terraform init -upgrade
 ```
+
+### Upgrading an existing configuration
+
+Terraform keeps the version in `.terraform.lock.hcl` until you run `terraform init -upgrade`. Do that
+before you remove lines from a `cloudops_db_instance`: versions before 0.5.0 can replace the database
+and delete its data. The steps are in [docs/index.md](docs/index.md#upgrading-to-050).
 
 ## Development
 

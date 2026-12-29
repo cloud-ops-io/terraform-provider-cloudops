@@ -24,7 +24,7 @@ resource "cloudops_virtual_machine" "app1" {
   name           = "app1"
   user           = "ubuntu"
   host_server_id = data.cloudops_server.hv1.id
-  os_image       = "ubuntu-24.04-minimal"
+  os_image       = "ubuntu-24.04-server.qcow2"
   ssh_key_id     = cloudops_ssh_key.deploy.id
   network_id     = cloudops_network.lab.id
 }

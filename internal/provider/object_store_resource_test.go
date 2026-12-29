@@ -2,9 +2,11 @@ package provider
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 
 	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/fake"
 )
@@ -50,7 +52,7 @@ func TestAccObjectStoreResource(t *testing.T) {
 	defer srv.Close()
 	objectstoreRegisterStoresFake(srv)
 
-	config := func(name, description string, quotaBytes int64) string {
+	config := func(name, description, quota string) string {
 		return srv.ProviderConfig() + fmt.Sprintf(`
 resource "cloudops_object_store" "test" {
   name        = %q
@@ -62,19 +64,28 @@ resource "cloudops_object_store" "test" {
     storage_mode = "zfs"
     zfs_disks    = ["/dev/sdb", "/dev/sdc"]
   }]
-  quota_bytes            = %d
+%s
   capacity_alert_pct     = 85
   create_timeout_minutes = 5
   wipe_data_on_destroy   = true
 }
-`, name, description, quotaBytes)
+`, name, description, quota)
 	}
+
+	refused := regexp.MustCompile(`This setting is not available yet`)
+	const quota = "  quota_bytes = 1073741824"
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
+			{Config: config("media", "media assets", quota), ExpectError: refused},
 			{ // Create: waits out provisioning, captures one-time admin keys.
-				Config: config("media", "media assets", 1073741824),
+				PreConfig: func() {
+					if n := srv.Len("/api/object-stores"); n != 0 {
+						t.Fatalf("a refused quota left %d stores behind", n)
+					}
+				},
+				Config: config("media", "media assets", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrSet("cloudops_object_store.test", "id"),
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "name", "media"),
@@ -83,7 +94,7 @@ resource "cloudops_object_store" "test" {
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "status", "active"),
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "endpoint_url", "http://192.0.2.10:8333"),
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "replication", "000"),
-					resource.TestCheckResourceAttr("cloudops_object_store.test", "quota_bytes", "1073741824"),
+					resource.TestCheckNoResourceAttr("cloudops_object_store.test", "quota_bytes"),
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "capacity_alert_pct", "85"),
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "admin_access_key", "AKIAFAKEADMIN0000"),
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "admin_secret_key", "fake-admin-secret"),
@@ -101,12 +112,20 @@ resource "cloudops_object_store" "test" {
 					"node_configs", "data_center", "create_timeout_minutes",
 				},
 			},
-			{ // In-place update: rename + description + quota (no replacement).
-				Config: config("media-renamed", "more media assets", 2147483648),
+			{Config: config("media", "media assets", quota), ExpectError: refused},
+			{ // A quota saved earlier stays, and so does the store.
+				PreConfig:        func() { srv.SetAll("/api/object-stores", "quota_bytes", 1073741824.0) },
+				Config:           config("media", "media assets", quota),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			},
+			{Config: config("media", "media assets", "  quota_bytes = 2147483648"),
+				ExpectError: regexp.MustCompile(`(?s)This setting is not available yet.*1073741824`)},
+			{ // In-place update: rename + description (no replacement).
+				Config: config("media-renamed", "more media assets", quota),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "name", "media-renamed"),
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "description", "more media assets"),
-					resource.TestCheckResourceAttr("cloudops_object_store.test", "quota_bytes", "2147483648"),
+					resource.TestCheckResourceAttr("cloudops_object_store.test", "quota_bytes", "1073741824"),
 					// Admin keys survive updates even though the API stopped returning them.
 					resource.TestCheckResourceAttr("cloudops_object_store.test", "admin_secret_key", "fake-admin-secret"),
 				),

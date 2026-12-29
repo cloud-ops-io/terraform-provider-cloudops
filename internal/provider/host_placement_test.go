@@ -63,19 +63,20 @@ func hosts(ref, host, current string) resource.TestCheckFunc {
 	)
 }
 
-func dbConfig(srv *fake.Server, class, placement string) string {
+func dbConfig(srv *fake.Server, window, placement string) string {
 	return srv.ProviderConfig() + fmt.Sprintf(`
 resource "cloudops_db_instance" "test" {
   name            = "orders"
   engine          = "postgresql"
-  instance_class  = %q
   storage         = { size_gb = 20 }
   master_username = "dbadmin"
   master_password = "supersecret123"
+
+  preferred_backup_window = %q
   %s
   lifecycle { ignore_changes = [master_password] }
 }
-`, class, placement)
+`, window, placement)
 }
 
 func pair(host, standby string) string {
@@ -90,11 +91,11 @@ func TestAccDBInstanceSurvivesFailover(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
-			{Config: dbConfig(srv, "db.small", pair(hostA, hostB)), Check: remember(dbRef, &id)},
+			{Config: dbConfig(srv, "03:00-04:00", pair(hostA, hostB)), Check: remember(dbRef, &id)},
 			{ // Failover: the old primary is dead, so there is no standby yet.
 				PreConfig: platformSets(t, srv, "/api/databases", &id, map[string]any{
 					"host_server_id": hostB, "standby_host_server_id": nil}),
-				Config:           dbConfig(srv, "db.small", pair(hostA, hostB)),
+				Config:           dbConfig(srv, "03:00-04:00", pair(hostA, hostB)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionNoop),
 				Check: resource.ComposeAggregateTestCheckFunc(same(dbRef, &id), hosts(dbRef, hostA, hostB),
 					resource.TestCheckResourceAttr(dbRef, "standby_host_server_id", hostB),
@@ -102,39 +103,39 @@ func TestAccDBInstanceSurvivesFailover(t *testing.T) {
 			},
 			{ // The old primary is back as the standby.
 				PreConfig:        platformSets(t, srv, "/api/databases", &id, map[string]any{"standby_host_server_id": hostA}),
-				Config:           dbConfig(srv, "db.small", pair(hostA, hostB)),
+				Config:           dbConfig(srv, "03:00-04:00", pair(hostA, hostB)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionNoop),
 				Check: resource.ComposeAggregateTestCheckFunc(same(dbRef, &id), hosts(dbRef, hostA, hostB),
 					resource.TestCheckResourceAttr(dbRef, "current_standby_host_server_id", hostA)),
 			},
 			{ // Another change while swapped is an ordinary update.
-				Config:           dbConfig(srv, "db.medium", pair(hostA, hostB)),
+				Config:           dbConfig(srv, "05:00-06:00", pair(hostA, hostB)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionUpdate),
 				Check:            resource.ComposeAggregateTestCheckFunc(same(dbRef, &id), hosts(dbRef, hostA, hostB)),
 			},
 			{ // The config catches up with where it runs: state only.
-				Config:           dbConfig(srv, "db.medium", pair(hostB, hostA)),
+				Config:           dbConfig(srv, "05:00-06:00", pair(hostB, hostA)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionUpdate),
 				Check:            resource.ComposeAggregateTestCheckFunc(same(dbRef, &id), hosts(dbRef, hostB, hostB)),
 			},
 			{ // The standby was rebuilt on a third host.
 				PreConfig:        platformSets(t, srv, "/api/databases", &id, map[string]any{"standby_host_server_id": hostC}),
-				Config:           dbConfig(srv, "db.medium", pair(hostB, hostA)),
+				Config:           dbConfig(srv, "05:00-06:00", pair(hostB, hostA)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionNoop),
 				Check:            same(dbRef, &id),
 			},
 			{ // ...and the config takes that over.
-				Config:           dbConfig(srv, "db.medium", pair(hostB, hostC)),
+				Config:           dbConfig(srv, "05:00-06:00", pair(hostB, hostC)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionUpdate),
 				Check:            same(dbRef, &id),
 			},
 			{ // A standby the user moves is replaced as before, and the plan says so.
-				Config:           dbConfig(srv, "db.medium", pair(hostB, hostA)),
+				Config:           dbConfig(srv, "05:00-06:00", pair(hostB, hostA)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionReplace),
 				Check:            remember(dbRef, &id),
 			},
 			{ // So is swapping the two on purpose.
-				Config:           dbConfig(srv, "db.medium", pair(hostA, hostB)),
+				Config:           dbConfig(srv, "05:00-06:00", pair(hostA, hostB)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionReplace),
 				Check:            hosts(dbRef, hostA, hostA),
 			},
@@ -151,21 +152,21 @@ func TestAccDBInstanceAutoPlacedSurvivesFailover(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
-			{Config: dbConfig(srv, "db.small", auto), Check: resource.ComposeAggregateTestCheckFunc(
+			{Config: dbConfig(srv, "03:00-04:00", auto), Check: resource.ComposeAggregateTestCheckFunc(
 				remember(dbRef, &id), hosts(dbRef, dbTestHostID, dbTestHostID))},
 			{
 				PreConfig: platformSets(t, srv, "/api/databases", &id, map[string]any{
 					"host_server_id": hostB, "standby_host_server_id": dbTestHostID}),
-				Config:           dbConfig(srv, "db.small", auto),
+				Config:           dbConfig(srv, "03:00-04:00", auto),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionNoop),
 				Check:            resource.ComposeAggregateTestCheckFunc(same(dbRef, &id), hosts(dbRef, dbTestHostID, hostB)),
 			},
 			{ // Pinning the host the platform picked first is no change either.
-				Config:           dbConfig(srv, "db.small", pair(dbTestHostID, hostB)),
+				Config:           dbConfig(srv, "03:00-04:00", pair(dbTestHostID, hostB)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionNoop),
 				Check:            same(dbRef, &id),
 			},
-			{Config: dbConfig(srv, "db.small", pair(hostC, hostB)),
+			{Config: dbConfig(srv, "03:00-04:00", pair(hostC, hostB)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionReplace)},
 		},
 	})
@@ -181,7 +182,7 @@ func TestAccDBInstanceImportedAfterFailover(t *testing.T) {
 	item := dbSeedInstance(id, "orders", "postgresql", "16", "relational", 5432)
 	item["multi_az"], item["host_server_id"], item["standby_host_server_id"] = true, hostB, hostA
 	srv.Seed("/api/databases", item)
-	before := dbConfig(srv, "db.small", pair(hostA, hostB))
+	before := dbConfig(srv, "03:00-04:00", pair(hostA, hostB))
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -190,7 +191,7 @@ func TestAccDBInstanceImportedAfterFailover(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(same(dbRef, &id), hosts(dbRef, hostA, hostB))},
 			{Config: before, ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionNoop)},
 			// From here on the provider knows what the config asked for.
-			{Config: dbConfig(srv, "db.small", pair(hostC, hostB)),
+			{Config: dbConfig(srv, "03:00-04:00", pair(hostC, hostB)),
 				ConfigPlanChecks: planned(dbRef, plancheck.ResourceActionReplace)},
 		},
 	})

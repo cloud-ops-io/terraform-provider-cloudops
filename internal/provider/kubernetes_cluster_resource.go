@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -167,8 +168,8 @@ func (r *KubernetesClusterResource) Schema(_ context.Context, _ resource.SchemaR
 				},
 			},
 			"kube_proxy_mode": schema.StringAttribute{
-				MarkdownDescription: "kube-proxy mode: `iptables` or `ipvs` (default). Changeable in " +
-					"place — triggers an async `cluster.yml` re-run (the provider waits for it).",
+				MarkdownDescription: "kube-proxy mode: `iptables` or `ipvs` (default). Chosen when the " +
+					"cluster is created. Do not change it later: a running cluster does not take another mode.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
@@ -760,7 +761,11 @@ func (r *KubernetesClusterResource) Update(ctx context.Context, req resource.Upd
 				err.Error()+" (kubespray supports at most one minor version jump per apply; the cluster must be \"running\")")
 			return
 		}
-		if _, err := k8sWaitForRunning(ctx, r.client, id, "cluster upgrade", updateTimeout); err != nil {
+		upgraded, err := k8sWaitForRunning(ctx, r.client, id, "cluster upgrade", updateTimeout)
+		if err == nil {
+			err = k8sUpgradeOutcome(upgraded, plan.KubernetesVersion.ValueString())
+		}
+		if err != nil {
 			resp.Diagnostics.AddError("Cluster upgrade did not complete", err.Error())
 			return
 		}
@@ -774,6 +779,20 @@ func (r *KubernetesClusterResource) Update(ctx context.Context, req resource.Upd
 	setKubernetesClusterState(&plan, cluster)
 	resp.Diagnostics.Append(markPlacement(ctx, resp.Private)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// k8sUpgradeOutcome is the error of an upgrade that ended in "running" on another
+// version. A failed upgrade that left the cluster as it was puts it back to
+// "running" on its old version, with the reason in status_message.
+func k8sUpgradeOutcome(c *client.KubernetesCluster, want string) error {
+	if strings.TrimPrefix(c.KubernetesVersion, "v") == strings.TrimPrefix(want, "v") {
+		return nil
+	}
+	msg := ""
+	if c.StatusMessage != nil {
+		msg = *c.StatusMessage
+	}
+	return fmt.Errorf("cluster %s is still on %s, not %s: %s", c.ID, c.KubernetesVersion, want, msg)
 }
 
 func (r *KubernetesClusterResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

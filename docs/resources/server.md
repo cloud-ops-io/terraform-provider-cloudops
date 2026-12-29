@@ -98,7 +98,7 @@ resource "cloudops_server" "worker1" {
 - `firewall_backend` (String, Optional) Firewall backend on the host: `ovs`,
   `nftables` or `iptables`. Usually auto-detected; set to override.
 - `storage_encrypted` (Bool, Optional) Whether host storage is encrypted.
-  Auto-detected by validation; set to override.
+  A note of your own: CloudOps does not detect it, and changes nothing on the host.
 
 ## Attribute Reference
 

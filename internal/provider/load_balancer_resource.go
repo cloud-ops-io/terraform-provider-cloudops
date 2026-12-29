@@ -72,9 +72,7 @@ func (r *LoadBalancerResource) Schema(_ context.Context, _ resource.SchemaReques
 			"server. Provisioning is asynchronous — the resource waits until the platform reports " +
 			"`active`. Manage frontends and backends with the `cloudops_lb_listener`, " +
 			"`cloudops_lb_backend_pool`, `cloudops_lb_target`, and `cloudops_lb_rule` sub-resources. " +
-			"NOTE: sub-resource changes are staged in the platform database only; they reach the " +
-			"running HAProxy when the load balancer's configuration is applied " +
-			"(`POST /api/load-balancers/{id}/apply` — not yet modeled in Terraform). " +
+			"Their changes are applied to the running HAProxy as part of `terraform apply`. " +
 			"Because the create API requires at least one inline listener and pool, the provider " +
 			"creates a temporary `tf-bootstrap` listener/pool pair and removes it automatically " +
 			"once provisioning settles.",
@@ -111,7 +109,7 @@ func (r *LoadBalancerResource) Schema(_ context.Context, _ resource.SchemaReques
 			"stats_port": schema.Int64Attribute{
 				MarkdownDescription: "HAProxy stats/metrics port (1024-65535, default `8404`). " +
 					"Checked for collisions against every port on the server at create. Changes " +
-					"are DB-only until the next config apply.",
+					"are applied to the running HAProxy.",
 				Optional: true,
 				Computed: true,
 				Default:  int64default.StaticInt64(8404),
@@ -241,8 +239,14 @@ func (r *LoadBalancerResource) Create(ctx context.Context, req resource.CreateRe
 	// The bootstrap removal above is DB-only; without an apply the provisioned
 	// haproxy.cfg keeps an orphan tf-bootstrap frontend bound on bind_address.
 	// Push the cleaned config to the host so DB and HAProxy converge.
+	// Wait for that job: the API refuses the listeners and pools that follow until
+	// it has ended.
 	if final.Status == "active" {
-		if _, aerr := r.client.ApplyLoadBalancer(ctx, final.ID); aerr != nil {
+		g := lbGateFor(final.ID)
+		g.count.Lock()
+		g.saved++
+		g.count.Unlock()
+		if aerr := lbApply(ctx, r.client, final.ID, ""); aerr != nil {
 			resp.Diagnostics.AddWarning("Could not apply cleaned HAProxy config",
 				fmt.Sprintf("the temporary tf-bootstrap frontend may still be bound on port %d "+
 					"until the next config apply: %s", plan.BootstrapPort.ValueInt64(), aerr))
@@ -298,22 +302,27 @@ func (r *LoadBalancerResource) Read(ctx context.Context, req resource.ReadReques
 }
 
 func (r *LoadBalancerResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan LoadBalancerResourceModel
+	var plan, state LoadBalancerResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Only description and stats_port are updatable (DB-only until the next
-	// config apply). Removing description clears it via an empty string —
+	// Only description and stats_port are updatable, and only stats_port is part of
+	// the HAProxy configuration. Removing description clears it via an empty string —
 	// the API skips nulls in partial updates.
 	desc := ""
 	if !plan.Description.IsNull() {
 		desc = plan.Description.ValueString()
 	}
-	updated, err := r.client.UpdateLoadBalancer(ctx, plan.ID.ValueString(), client.LoadBalancerUpdate{
-		Description: &desc,
-		StatsPort:   lbIntPtr(plan.StatsPort),
+	var updated *client.LoadBalancer
+	err := lbSave(ctx, r.client, plan.ID.ValueString(), func() (err error) {
+		updated, err = r.client.UpdateLoadBalancer(ctx, plan.ID.ValueString(), client.LoadBalancerUpdate{
+			Description: &desc,
+			StatsPort:   lbIntPtr(plan.StatsPort),
+		})
+		return err
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to update load balancer",
@@ -322,6 +331,13 @@ func (r *LoadBalancerResource) Update(ctx context.Context, req resource.UpdateRe
 	}
 	lbSetLoadBalancerState(&plan, updated)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	if !plan.StatsPort.Equal(state.StatsPort) {
+		lbMakeLive(ctx, r.client, &resp.Diagnostics, plan.ID.ValueString(), "")
+		if settled, gerr := r.client.GetLoadBalancer(ctx, plan.ID.ValueString()); gerr == nil {
+			lbSetLoadBalancerState(&plan, settled)
+			resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+		}
+	}
 }
 
 func (r *LoadBalancerResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -332,7 +348,7 @@ func (r *LoadBalancerResource) Delete(ctx context.Context, req resource.DeleteRe
 	}
 
 	id := state.ID.ValueString()
-	if err := r.client.DeleteLoadBalancer(ctx, id, false); err != nil {
+	if err := lbSave(ctx, r.client, id, func() error { return r.client.DeleteLoadBalancer(ctx, id, false) }); err != nil {
 		if client.IsLBChildGone(err) {
 			return
 		}

@@ -270,9 +270,9 @@ resource "cloudops_db_instance" "test" {
 resource "cloudops_db_instance" "test" {
   name           = "tf-acc-db"
   engine         = "postgresql"
-  instance_class = "db.medium"
+  instance_class = "db.small"
   storage = {
-    size_gb = 40
+    size_gb = 20
   }
   backup_target = {
     retention_days = 14
@@ -281,10 +281,7 @@ resource "cloudops_db_instance" "test" {
   master_password  = %q
   initial_database = "appdb"
 
-  preferred_backup_window      = "04:00-05:00"
-  preferred_maintenance_window = "mon:02:00-mon:03:00"
-  auto_minor_version_upgrade   = false
-  parameter_group              = "custom-params"
+  preferred_backup_window = "04:00-05:00"
 }
 `, password)
 	}
@@ -341,17 +338,14 @@ resource "cloudops_db_instance" "test" {
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("cloudops_db_instance.test", "instance_class", "db.medium"),
-					resource.TestCheckResourceAttr("cloudops_db_instance.test", "vcpus", "4"),
-					resource.TestCheckResourceAttr("cloudops_db_instance.test", "ram_mb", "8192"),
-					resource.TestCheckResourceAttr("cloudops_db_instance.test", "storage.size_gb", "40"),
-					resource.TestCheckResourceAttr("cloudops_db_instance.test", "allocated_storage_gb", "40"),
+					resource.TestCheckResourceAttr("cloudops_db_instance.test", "instance_class", "db.small"),
+					resource.TestCheckResourceAttr("cloudops_db_instance.test", "vcpus", "2"),
+					resource.TestCheckResourceAttr("cloudops_db_instance.test", "ram_mb", "4096"),
+					resource.TestCheckResourceAttr("cloudops_db_instance.test", "storage.size_gb", "20"),
+					resource.TestCheckResourceAttr("cloudops_db_instance.test", "allocated_storage_gb", "20"),
 					resource.TestCheckResourceAttr("cloudops_db_instance.test", "backup_target.retention_days", "14"),
 					resource.TestCheckResourceAttr("cloudops_db_instance.test", "backup_retention_days", "14"),
 					resource.TestCheckResourceAttr("cloudops_db_instance.test", "preferred_backup_window", "04:00-05:00"),
-					resource.TestCheckResourceAttr("cloudops_db_instance.test", "preferred_maintenance_window", "mon:02:00-mon:03:00"),
-					resource.TestCheckResourceAttr("cloudops_db_instance.test", "auto_minor_version_upgrade", "false"),
-					resource.TestCheckResourceAttr("cloudops_db_instance.test", "parameter_group", "custom-params"),
 				),
 			},
 			{ // master_password is create-only: changing it must force replacement.
@@ -363,7 +357,7 @@ resource "cloudops_db_instance" "test" {
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("cloudops_db_instance.test", "status", "available"),
-					resource.TestCheckResourceAttr("cloudops_db_instance.test", "instance_class", "db.medium"),
+					resource.TestCheckResourceAttr("cloudops_db_instance.test", "instance_class", "db.small"),
 				),
 			},
 		},
@@ -374,9 +368,8 @@ resource "cloudops_db_instance" "test" {
 	}
 }
 
-// TestAccDBInstanceCreateModifyOnlyFields sets preferred_backup_window and
-// parameter_group AT CREATE. Both are modify-only server-side, so the provider
-// must wait for `available` and then apply them with a follow-up PATCH — the
+// TestAccDBInstanceCreateModifyOnlyFields sets preferred_backup_window AT
+// CREATE. It is modify-only server-side, so the provider must wait for `available` and then apply them with a follow-up PATCH — the
 // fake's PreUpdate guard 400s any PATCH issued while the instance is still
 // `creating`, so this proves the wait-then-PATCH ordering, not just that the
 // values round-trip.
@@ -396,9 +389,8 @@ resource "cloudops_db_instance" "modonly" {
   master_username = "dbadmin"
   master_password = "supersecret123"
 
-  # Both modify-only: the create must PATCH them in AFTER provisioning settles.
+  # Modify-only: the create must PATCH it in AFTER provisioning settles.
   preferred_backup_window = "07:00-08:00"
-  parameter_group         = "custom-create-params"
 }
 `
 
@@ -409,11 +401,9 @@ resource "cloudops_db_instance" "modonly" {
 				Config: config,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("cloudops_db_instance.modonly", "status", "available"),
-					// Custom (non-default) values can only be present if the
-					// follow-up PATCH ran — the fake seeds the server defaults
-					// ("03:00-04:00" / "default.postgresql16") on create.
+					// A custom value can only be present if the follow-up PATCH
+					// ran — the fake seeds the server default on create.
 					resource.TestCheckResourceAttr("cloudops_db_instance.modonly", "preferred_backup_window", "07:00-08:00"),
-					resource.TestCheckResourceAttr("cloudops_db_instance.modonly", "parameter_group", "custom-create-params"),
 					// updated_at advances only on PATCH in the fake, so this
 					// witnesses that a PATCH actually reached the backend.
 					resource.TestCheckResourceAttr("cloudops_db_instance.modonly", "updated_at", "2026-01-02T00:00:00Z"),
@@ -425,6 +415,227 @@ resource "cloudops_db_instance" "modonly" {
 	if n := srv.Len("/api/databases"); n != 0 {
 		t.Fatalf("expected destroy to remove all database instances, %d left", n)
 	}
+}
+
+// The storage choices were saved and never set up. A new one is refused, a saved one
+// stays, and above all: taking the useless lines out must not replace the database.
+func TestAccDBInstanceStorageChoices(t *testing.T) {
+	srv := fake.New()
+	defer srv.Close()
+	registerDBInstances(srv)
+	refused := regexp.MustCompile(`(?s)This storage choice is not set up.*terraform\s+init\s+-upgrade`)
+	const (
+		pool = "aaaaaaaa-0000-0000-0000-0000000000aa"
+		san  = "aaaaaaaa-0000-0000-0000-0000000000bb"
+	)
+	config := func(extra string) string {
+		return srv.ProviderConfig() + fmt.Sprintf(`
+resource "cloudops_db_instance" "test" {
+  name            = "storage-choices"
+  engine          = "postgresql"
+  master_username = "dbadmin"
+  master_password = "supersecret123"
+  storage = {
+    size_gb = 20
+%s
+  }
+}
+`, extra)
+	}
+	promised := fmt.Sprintf("preset = \"portable\"\nbackend = \"iscsi\"\nstorage_type = \"nvme\"\npool_id = %q\nstorage_host_id = %q", pool, san)
+	unchanged := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+	var id string
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config(promised), ExpectError: refused},
+			{Config: config("storage_type = \"nvme\""), ExpectError: refused},
+			{Config: config(""), Check: remember("cloudops_db_instance.test", &id)},
+			{Config: config("preset = \"standard\"\nbackend = \"local\"\nstorage_type = \"ssd\""), ConfigPlanChecks: unchanged},
+			{Config: config("backend = \"zfs\""), ExpectError: refused},
+			{ // A database created with the promise, by an earlier provider.
+				PreConfig: func() {
+					srv.SetAll("/api/databases", "storage", map[string]any{"preset": "portable", "backend": "iscsi",
+						"size_gb": 20.0, "storage_type": "nvme", "pool_id": pool, "storage_host_id": san})
+				},
+				Config:           config(promised),
+				ConfigPlanChecks: unchanged,
+			},
+			{
+				Config:           config(""),
+				ConfigPlanChecks: unchanged,
+				Check:            same("cloudops_db_instance.test", &id),
+			},
+			{Config: config("backend = \"local\""), ExpectError: refused},
+		},
+	})
+}
+
+// MySQL never used a typed folder: refused when new, kept when saved, and removing the
+// line leaves the database alone, as it does for PostgreSQL, where the folder is real.
+func TestAccDBInstanceDataFolder(t *testing.T) {
+	for engine, refusedWhenNew := range map[string]bool{"mysql": true, "postgresql": false} {
+		t.Run(engine, func(t *testing.T) {
+			srv := fake.New()
+			defer srv.Close()
+			registerDBInstances(srv)
+			config := func(extra string) string {
+				return srv.ProviderConfig() + fmt.Sprintf(`
+resource "cloudops_db_instance" "test" {
+  name            = "data-folder"
+  engine          = %q
+  master_username = "dbadmin"
+  master_password = "supersecret123"
+  storage = {
+    size_gb = 20
+%s
+  }
+}
+`, engine, extra)
+			}
+			const folder = "preset = \"advanced\"\ndata_dir = \"/srv/db\""
+			unchanged := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+			steps := []resource.TestStep{{Config: config(folder)}}
+			if refusedWhenNew {
+				steps = []resource.TestStep{
+					{Config: config(folder), ExpectError: regexp.MustCompile(`This storage choice is not set up`)},
+					{Config: config("")},
+				}
+			}
+			steps = append(steps,
+				resource.TestStep{
+					PreConfig: func() {
+						srv.SetAll("/api/databases", "storage", map[string]any{"preset": "advanced", "backend": "local",
+							"size_gb": 20.0, "storage_type": "ssd", "data_dir": "/srv/db"})
+					},
+					Config: config(folder), ConfigPlanChecks: unchanged,
+				},
+				resource.TestStep{Config: config(""), ConfigPlanChecks: unchanged},
+				resource.TestStep{ // an ordinary change next to it does not replace either
+					Config: strings.Replace(config(""), "  master_username", "  preferred_backup_window = \"04:00-05:00\"\n  master_username", 1),
+					ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("cloudops_db_instance.test", plancheck.ResourceActionUpdate)}},
+				},
+			)
+			another := resource.TestStep{Config: config("data_dir = \"/srv/other\""),
+				ExpectError: regexp.MustCompile(`This storage choice is not set up`)}
+			if !refusedWhenNew { // the docs warn of it: a real folder cannot be moved, only replaced
+				another = resource.TestStep{Config: another.Config, ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(
+						"cloudops_db_instance.test", plancheck.ResourceActionDestroyBeforeCreate)}}}
+			}
+			steps = append(steps, another)
+			resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: testProtoV6ProviderFactories, Steps: steps})
+		})
+	}
+}
+
+// Class and size are labels that limit nothing: another value for an existing
+// database is refused, the saved one stays, and a new database needs no class.
+func TestAccDBInstanceIsNotResized(t *testing.T) {
+	srv := fake.New()
+	defer srv.Close()
+	registerDBInstances(srv)
+	refused := regexp.MustCompile(`A database cannot be resized here`)
+	config := func(name, class string, size int) string {
+		return srv.ProviderConfig() + fmt.Sprintf(`
+resource "cloudops_db_instance" "test" {
+  name            = %q
+  engine          = "postgresql"
+  storage         = { size_gb = %d }
+  master_username = "dbadmin"
+  master_password = "supersecret123"
+%s
+}
+`, name, size, class)
+	}
+	const large = "  instance_class = \"db.large\"\n"
+	unchanged := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+	isClass := func(class string) resource.TestCheckFunc {
+		return resource.TestCheckResourceAttr("cloudops_db_instance.test", "instance_class", class)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config("resize-a", "", 20), Check: isClass("db.medium")},
+			{Config: config("resize-a", large, 20), ExpectError: refused},
+			{Config: config("resize-a", "", 40), ExpectError: refused},
+			{Config: config("resize-a", "", 10), ExpectError: refused},
+			{Config: config("resize-a", "  instance_class = \"db.medium\"\n", 20), ConfigPlanChecks: unchanged},
+			{ // A larger label saved earlier stays without its line, and through a replacement.
+				PreConfig:        func() { srv.SetAll("/api/databases", "instance_class", "db.large") },
+				Config:           config("resize-a", "", 20),
+				ConfigPlanChecks: unchanged,
+			},
+			{Config: config("resize-b", large, 20), Check: isClass("db.large")},
+		},
+	})
+}
+
+// Nothing on the server reads these settings: a new value is refused before
+// anything is created, a saved one may stay, and removing the line removes it.
+func TestAccDBInstanceUnusedSettings(t *testing.T) {
+	srv := fake.New()
+	defer srv.Close()
+	registerDBInstances(srv)
+	refused := regexp.MustCompile(`This setting has no effect`)
+	config := func(extra string) string {
+		return srv.ProviderConfig() + fmt.Sprintf(`
+resource "cloudops_db_instance" "test" {
+  name            = "tf-acc-db-unused"
+  engine          = "postgresql"
+  instance_class  = "db.small"
+  storage         = { size_gb = 20 }
+  master_username = "dbadmin"
+  master_password = "supersecret123"
+%s
+}
+`, extra)
+	}
+	const (
+		window = "  preferred_maintenance_window = \"mon:02:00-mon:03:00\"\n"
+		minor  = "  auto_minor_version_upgrade = false\n"
+		group  = "  parameter_group = \"custom\"\n"
+	)
+	unchanged := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config(window), ExpectError: refused},
+			{Config: config(minor), ExpectError: refused},
+			{Config: config(group), ExpectError: refused},
+			{
+				PreConfig: func() {
+					if n := srv.Len("/api/databases"); n != 0 {
+						t.Fatalf("a refused setting left %d databases behind", n)
+					}
+				},
+				Config: config(""),
+			},
+			{Config: config(window), ExpectError: refused},
+			{ // What an earlier version of the provider saved: no change planned.
+				PreConfig: func() {
+					srv.SetAll("/api/databases", "preferred_maintenance_window", "mon:02:00-mon:03:00")
+					srv.SetAll("/api/databases", "auto_minor_version_upgrade", false)
+					srv.SetAll("/api/databases", "parameter_group", "custom")
+				},
+				Config:           config(window + minor + group),
+				ConfigPlanChecks: unchanged,
+			},
+			{
+				Config: config("  parameter_group = \"default.postgresql16\"\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("cloudops_db_instance.test", "preferred_maintenance_window", "sun:05:00-sun:06:00"),
+					resource.TestCheckResourceAttr("cloudops_db_instance.test", "auto_minor_version_upgrade", "true"),
+					resource.TestCheckResourceAttr("cloudops_db_instance.test", "parameter_group", "default.postgresql16"),
+				),
+			},
+			{Config: config(group), ExpectError: refused},
+		},
+	})
 }
 
 func TestAccDBInstancesDataSource(t *testing.T) {

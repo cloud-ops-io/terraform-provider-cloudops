@@ -54,7 +54,7 @@ func (r *LBRuleResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 		MarkdownDescription: "An ACL routing rule on a `cloudops_lb_listener`: requests matching " +
 			"the condition are sent to `target_pool_id` instead of the listener's default pool. " +
 			"Rules are evaluated by ascending `priority`, which must be unique per listener. " +
-			"Changes are staged in the platform database until the next config apply. Deleting " +
+			"Every change is applied to the running HAProxy before the resource is done. Deleting " +
 			"the target pool or the listener cascades onto the rule.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -109,14 +109,18 @@ func (r *LBRuleResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 
-	created, err := r.client.AddLBRule(ctx, plan.LBID.ValueString(), plan.ListenerID.ValueString(),
-		client.LBRuleCreate{
-			Name:           plan.Name.ValueString(),
-			Priority:       int(plan.Priority.ValueInt64()),
-			ConditionType:  plan.ConditionType.ValueString(),
-			ConditionValue: plan.ConditionValue.ValueString(),
-			TargetPoolID:   plan.TargetPoolID.ValueString(),
-		})
+	var created *client.LBRule
+	err := lbSave(ctx, r.client, plan.LBID.ValueString(), func() (err error) {
+		created, err = r.client.AddLBRule(ctx, plan.LBID.ValueString(), plan.ListenerID.ValueString(),
+			client.LBRuleCreate{
+				Name:           plan.Name.ValueString(),
+				Priority:       int(plan.Priority.ValueInt64()),
+				ConditionType:  plan.ConditionType.ValueString(),
+				ConditionValue: plan.ConditionValue.ValueString(),
+				TargetPoolID:   plan.TargetPoolID.ValueString(),
+			})
+		return err
+	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create load balancer rule",
 			lbRuleErrorDetail(err, plan.Priority.ValueInt64()))
@@ -124,6 +128,7 @@ func (r *LBRuleResource) Create(ctx context.Context, req resource.CreateRequest,
 	}
 	lbSetRuleState(&plan, created)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, plan.LBID.ValueString(), "")
 }
 
 func (r *LBRuleResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -170,14 +175,18 @@ func (r *LBRuleResource) Update(ctx context.Context, req resource.UpdateRequest,
 		return
 	}
 
-	updated, err := r.client.UpdateLBRule(ctx, plan.LBID.ValueString(), plan.ListenerID.ValueString(),
-		plan.ID.ValueString(), client.LBRuleUpdate{
-			Name:           lbStrPtr(plan.Name),
-			Priority:       lbIntPtr(plan.Priority),
-			ConditionType:  lbStrPtr(plan.ConditionType),
-			ConditionValue: lbStrPtr(plan.ConditionValue),
-			TargetPoolID:   lbStrPtr(plan.TargetPoolID),
-		})
+	var updated *client.LBRule
+	err := lbSave(ctx, r.client, plan.LBID.ValueString(), func() (err error) {
+		updated, err = r.client.UpdateLBRule(ctx, plan.LBID.ValueString(), plan.ListenerID.ValueString(),
+			plan.ID.ValueString(), client.LBRuleUpdate{
+				Name:           lbStrPtr(plan.Name),
+				Priority:       lbIntPtr(plan.Priority),
+				ConditionType:  lbStrPtr(plan.ConditionType),
+				ConditionValue: lbStrPtr(plan.ConditionValue),
+				TargetPoolID:   lbStrPtr(plan.TargetPoolID),
+			})
+		return err
+	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to update load balancer rule",
 			lbRuleErrorDetail(err, plan.Priority.ValueInt64()))
@@ -185,6 +194,7 @@ func (r *LBRuleResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 	lbSetRuleState(&plan, updated)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, plan.LBID.ValueString(), "")
 }
 
 func (r *LBRuleResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -193,10 +203,14 @@ func (r *LBRuleResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.client.DeleteLBRule(ctx, state.LBID.ValueString(), state.ListenerID.ValueString(), state.ID.ValueString())
+	err := lbSave(ctx, r.client, state.LBID.ValueString(), func() error {
+		return r.client.DeleteLBRule(ctx, state.LBID.ValueString(), state.ListenerID.ValueString(), state.ID.ValueString())
+	})
 	if err != nil && !client.IsLBChildGone(err) {
 		resp.Diagnostics.AddError("Failed to delete load balancer rule", err.Error())
+		return
 	}
+	lbMakeLive(ctx, r.client, &resp.Diagnostics, state.LBID.ValueString(), "")
 }
 
 func (r *LBRuleResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

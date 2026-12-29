@@ -96,11 +96,11 @@ func (d *ObjectStoreDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 				Computed:            true,
 			},
 			"total_capacity_bytes": schema.Int64Attribute{
-				MarkdownDescription: "Raw cluster capacity.",
+				MarkdownDescription: "Size of the disks under the store; null while CloudOps does not measure it, for example because a node is not monitored.",
 				Computed:            true,
 			},
 			"used_bytes": schema.Int64Attribute{
-				MarkdownDescription: "Bytes currently used.",
+				MarkdownDescription: "How much of those disks is in use, all copies and other data on them included; null while not measured.",
 				Computed:            true,
 			},
 			"quota_bytes": schema.Int64Attribute{

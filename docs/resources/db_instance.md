@@ -13,6 +13,12 @@ A managed database instance (RDS-style) provisioned onto one of your tenant's se
 
 Creation is **asynchronous**: the API returns immediately with `status = "creating"` and the provider polls until the instance reaches `available` (or errors on `failed`, surfacing the provisioning error). The backend caps its own provisioning run at roughly 30 minutes.
 
+!> **Before you remove a storage setting, upgrade to provider 0.5.0 or newer.** With 0.4.0 or
+older, removing `preset`, `backend`, `storage_type`, `pool_id`, `storage_host_id` or `data_dir`
+replaces the database and deletes its data. A new database with a setting that has no effect
+fails after it was created, and the next apply deletes it and creates another. See
+[Upgrading to 0.5.0](../index.md#upgrading-to-050).
+
 ## Example Usage
 
 ```hcl
@@ -20,7 +26,6 @@ resource "cloudops_db_instance" "app" {
   name           = "app-db"
   engine         = "postgresql"
   engine_version = "16"
-  instance_class = "db.small"
 
   storage = {
     size_gb = 50
@@ -42,16 +47,12 @@ With explicit placement, backups, and an HA standby (PostgreSQL only):
 resource "cloudops_db_instance" "ha" {
   name           = "orders-db"
   engine         = "postgresql"
-  instance_class = "db.medium"
 
   host_server_id         = cloudops_server.db1.id
   standby_host_server_id = cloudops_server.db2.id
   multi_az               = true
 
   storage = {
-    preset  = "reliable"
-    backend = "zfs"
-    pool_id = "tank"
     size_gb = 200
   }
 
@@ -72,15 +73,12 @@ resource "cloudops_db_instance" "ha" {
 
 * `name` — (Required, **forces replacement**) Instance name. 1-63 chars, `^[a-zA-Z][a-zA-Z0-9_-]*$`, unique per tenant. There is no rename path.
 * `engine` — (Required, **forces replacement**) `postgresql`, `mysql`, `mariadb`, or `redis` (runs Valkey).
-* `engine_version` — (Optional, **forces replacement**) Defaults to the newest supported version. Supported: postgresql `16`/`15`/`14`/`13`, mysql `8.0`/`5.7`, mariadb `11.4`/`11.2`/`10.11`, redis `7.2`/`7.0`.
-* `instance_class` — (Required) `db.small` (2 vCPU/4 GB), `db.medium` (4/8), `db.large` (8/16), `db.xlarge` (16/32). Updatable in place, **metadata-only** — no live engine/VM resize happens yet.
-* `storage` — (Required) Data volume block:
-  * `size_gb` — (Required) 1-65536. **Grow-only**; shrinking is rejected by the API. Growing updates in place (metadata-only, no live volume resize yet).
-  * `preset` — (Optional, forces replacement) `standard` (default), `reliable`, `portable`, `advanced`.
-  * `backend` — (Optional, forces replacement) `local` (default), `zfs`, `iscsi`. `zfs`/`iscsi` require `pool_id` (unless `preset = "advanced"`); `iscsi` also requires `storage_host_id`.
-  * `storage_type` — (Optional, forces replacement) `ssd` (default), `nvme`, `hdd`.
-  * `pool_id`, `storage_host_id` — (Optional, force replacement) Backend-specific targets.
-  * `data_dir` — (Optional, forces replacement) Engine data directory. Server default `/var/lib/cloudops/db/{name}` is applied at provision time and not reflected back here. Only honoured by PostgreSQL and Valkey (MySQL/MariaDB use the package default).
+* `engine_version` — (Optional, **forces replacement**) Defaults to postgresql `16`, mysql `8.0`, mariadb `11.4`, redis `7.2`. Supported: postgresql `16`/`15`/`14`/`13`, mysql `8.0`, mariadb `11.4`/`10.11`, redis `7.2`. On a host with Ubuntu 26.04: mysql `8.4` and mariadb `11.8`, once CloudOps offers them for your tenant. A version that is not offered is refused before anything is created, and the error lists those that are.
+* `instance_class` — (Optional) A saved label, `db.small`, `db.medium` (default), `db.large` or `db.xlarge`. **It limits nothing**: the database uses the CPU and memory of the server it runs on. Leave it out for a new database. Another value for an existing one is refused at plan time.
+* `storage` — (Required) The data is on the own disk of the server the database runs on (for a VM, the VM's disk): MySQL and MariaDB in `/var/lib/mysql`, PostgreSQL and Valkey in `data_dir`. If that disk is lost, so is the data, so set a `backup_target` outside that server.
+  * `size_gb` — (Required) 1-65536. A saved number that **limits nothing**: the database uses the disk space of its server. Another value for an existing database is refused at plan time.
+  * `preset`, `backend`, `storage_type`, `pool_id`, `storage_host_id` — (Optional, **deprecated**) They have no effect: ZFS, iSCSI and pools were saved and never set up for a database. A value saved earlier may stay in the file; a new or changed one is refused at plan time (`preset = "advanced"` is still accepted for a new database). Removing the lines does not touch the database. **With provider versions before 0.5.0, removing or changing them, or `data_dir`, replaces the database and deletes its data**, so update the provider first.
+  * `data_dir` — (Optional) A data folder of your own, for PostgreSQL and Valkey. Server default `/var/lib/cloudops/db/{name}` is applied at provision time and not reflected back here. Refused for a new MySQL or MariaDB database, which always uses `/var/lib/mysql`. **Another folder forces replacement, also in 0.5.0, and that deletes the data.** Removing the line keeps the database and its folder as they are, from 0.5.0 on.
 * `backup_target` — (Optional) Where backups go; defaults to `{ kind = "none" }` (no backups). Backups are engine dumps (`pg_dumpall`, `mysqldump`/`mariadb-dump --single-transaction`, Valkey RDB), zstd-compressed, written from the database server straight into **your** storage — CloudOps never holds a copy. A backup is recorded `available` only once the job has proved the artifact (location, size, sha256). **Every field updates in place**: existing backups stay where they were written; only new backups go to the new destination.
   * `kind` — (Optional) `none` (default), `local` (a folder on the database server), `s3` (one of your CloudOps object stores).
   * `object_store_id` — (Optional) For `kind = "s3"`: the object store. CloudOps creates a bucket for the database (`cloudops-db-<name>-<id8>`, unless `bucket` names one) and a key that can reach only that bucket.
@@ -99,12 +97,12 @@ resource "cloudops_db_instance" "ha" {
 * `master_username` — (Required, **forces replacement**) 1-63 chars, `^[a-zA-Z_][a-zA-Z0-9_]*$`.
 * `master_password` — (Required, **Sensitive**, **forces replacement**) 8-256 chars. Quotes, backticks, backslashes, and control characters are rejected. **Create-only**: the API has no password rotation endpoint, so any change replaces the instance. Never returned by the API.
 * `initial_database` — (Optional, forces replacement) Logical database created at provision time. SQL engines only (silently skipped for `redis`). Not returned by the API.
-* `preferred_maintenance_window` — (Optional) Free text, default `sun:05:00-sun:06:00`. Updatable in place; not acted on by anything server-side yet.
+* `preferred_maintenance_window` — (Optional, **deprecated**) Has no effect: CloudOps does not install database updates by itself. A value saved earlier may stay in the file; a new or changed one is refused at plan time. Remove the line to remove the saved value.
 * `backup_access_key_id_wo`, `backup_secret_access_key_wo`, `backup_session_token_wo` — (Optional, **write-only**, sensitive; Terraform 1.11+) The key to the outside S3 bucket in `backup_target`. Never stored in the plan or the state, and never returned by the API (it is sealed server-side). Sent on create, when the bucket or endpoint changes, and when `backup_credentials_wo_version` changes. A session token is for temporary credentials only — backups fail once it expires.
 * `backup_credentials_wo_version` — (Optional) Change it (e.g. increment) to send the write-only key again, to rotate it; Terraform cannot see a write-only value change by itself. Rotating the key for the same bucket also applies to the backups already in it.
 * `preferred_backup_window` — (Optional) `HH:MM-HH:MM` in UTC, server default `03:00-04:00`; one automated backup is taken per window when `backup_target` has a destination and `retention_days > 0`. A window that cannot start (host offline, destination not ready) is recorded as a failed automated backup with the reason. The API only accepts this on modify, so a custom value at create is applied by a follow-up request after provisioning completes.
-* `auto_minor_version_upgrade` — (Optional) Default `true`. Updatable in place; not acted on yet.
-* `parameter_group` — (Optional) Free-text label; server-set to `default.{engine}{version}` on create. No parameter-group entity exists yet. A custom value at create is applied by a follow-up request after provisioning.
+* `auto_minor_version_upgrade` — (Optional, **deprecated**) Has no effect: CloudOps does not install database updates by itself. A value saved earlier may stay; a new or changed one is refused at plan time.
+* `parameter_group` — (Optional, **deprecated**) Has no effect: parameters cannot be changed through CloudOps. The server saves `default.{engine}{version}`. A value saved earlier may stay; set that default to remove it. A new or changed value is refused at plan time.
 * `create_timeout_minutes` — (Optional) How long to wait for `available` after create. Default `45`.
 
 ## Attribute Reference
@@ -114,7 +112,7 @@ resource "cloudops_db_instance" "ha" {
 * `category` — `relational`, `nosql`, or `warehouse` (derived from `engine`).
 * `status` — `creating`, `available`, `failed`, `stopping`, `stopped`, `starting`, `rebooting`, or `error` (a stop/start/reboot that failed; `status_message` says why).
 * `status_message` — Status detail (carries the provisioning error on `failed`).
-* `vcpus`, `ram_mb` — Derived from `instance_class`.
+* `vcpus`, `ram_mb` — Follow `instance_class`; they limit nothing.
 * `allocated_storage_gb` — Mirrors `storage.size_gb`.
 * `storage_type` — Mirrors `storage.storage_type`.
 * `current_host_server_id`, `current_standby_host_server_id` — Servers the primary and the standby run on **now**. The standby one is null while there is no standby, for example right after a failover.
@@ -156,7 +154,7 @@ if you want to keep the imported instance as-is.
 
 ## Caveats (beta)
 
-* **Updates are metadata-only.** `instance_class`, storage growth, windows, and `parameter_group` changes update the record but do **not** reconfigure the live engine or host yet.
+* **There is no resize.** A database uses the CPU, memory and disk space of its server. To give it more, give the server more, or restore a backup to a new database on a larger one.
 * **`terraform destroy` deletes without a final backup.** The API can take one first (`DELETE /api/databases/{id}?final_snapshot=true` — the instance is deleted only once that backup is stored, and nothing is deleted if it fails), but the provider does not expose it yet; take a backup in the console or API before destroying. Backups outlive their database and stay listed under `GET /api/databases/backups`. Engine teardown on the host continues asynchronously after the resource is gone.
 * **stop/start/reboot are not modeled** as attributes. They run the real engine action on the host through the API (`POST /api/databases/{id}/stop|start|reboot`) and the console.
 * `security_group_ids` are validated but not applied to the host firewall yet.

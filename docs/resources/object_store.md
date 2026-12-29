@@ -19,6 +19,10 @@ once**, in the create response. Terraform captures them into state (marked sensi
 they are unrecoverable afterwards — an imported store has null admin keys. Recover
 access by rotating the `admin` credential via the credentials API.
 
+~> **Creating a store with `quota_bytes` needs provider 0.5.0 or newer to fail safely.** It is
+refused in the plan there. With 0.4.0 or older the store is created first and the quota is then
+refused, and every further apply deletes the store and creates another. Leave the line out.
+
 ## Example Usage
 
 ```hcl
@@ -36,7 +40,6 @@ resource "cloudops_object_store" "artifacts" {
     }
   ]
 
-  quota_bytes        = 2 * 1024 * 1024 * 1024 * 1024 # 2 TiB
   capacity_alert_pct = 85
 }
 
@@ -80,11 +83,15 @@ output "admin_secret_key" {
   - `zfs_disks` (List of String, Optional) Device paths for a new ZFS pool (only with
     `storage_mode = "zfs"`).
   - `rack` (String, Optional) Rack label (tier `L` multi-rack replication).
-- `quota_bytes` (Number, Optional) Storage quota in bytes. **Cannot be unset**: the
+- `quota_bytes` (Number, Optional) Not available yet: nothing applies it on the store, so a
+  new value is refused in the plan, before anything is created. **Cannot be unset**: the
   API treats null as "leave unchanged", so removing it from configuration after it was
   set is rejected by the provider — keep a value or recreate the store.
-- `capacity_alert_pct` (Number, Optional) Capacity alert threshold percent (1-100).
-  API default `90`.
+- `capacity_alert_pct` (Number, Optional) Used-capacity percentage (1-100) from
+  which the store warns; critical comes at 85, or at this value when it is higher.
+  The API default `90` means the standard levels, 70 and 85. Needs server
+  monitoring on every node. While `total_capacity_bytes` is null the store is not
+  measured, and **no alert comes**.
 - `wipe_data_on_destroy` (Bool, Optional) Whether destroy wipes on-disk data on every
   managed node (the API default is destructive). Defaults to `true`.
 - `create_timeout_minutes` (Number, Optional) How long to wait for provisioning to
@@ -101,8 +108,10 @@ output "admin_secret_key" {
 - `replication` (String) SeaweedFS replication policy derived from the tier (e.g.
   `000`, `001`).
 - `filer_backend` (String) Filer metadata backend (currently `leveldb`).
-- `total_capacity_bytes` (Number) Raw cluster capacity, filled during provisioning.
-- `used_bytes` (Number) Bytes currently used.
+- `total_capacity_bytes` (Number) Size of the disks under the store, from server monitoring;
+  null while CloudOps does not measure it, for example because a node is not monitored.
+- `used_bytes` (Number) How much of those disks is in use, all copies and other data on them
+  included; null while not measured.
 - `capacity_alert_fired` (Bool) Whether the capacity alert has fired.
 - `bucket_count` (Number) Number of buckets.
 - `object_count` (Number) Number of objects across all buckets.
@@ -138,8 +147,8 @@ Import notes:
   tracked (tainted) resource rather than an orphan. Failed stores cannot be retried —
   destroy and recreate. This resource uses `create_timeout_minutes` (default 30, polls
   every ~5s) instead of a `timeouts` block.
-- **`quota_bytes` and `capacity_alert_pct` are a two-step create.** The create API
-  does not accept them, so the provider applies them via a follow-up PATCH right after
+- **`capacity_alert_pct` is a two-step create.** The create API
+  does not accept it, so the provider applies it via a follow-up PATCH right after
   the store is accepted (before waiting for `active`).
 - **Destroy wipes data by default.** `wipe_data_on_destroy` defaults to `true`
   (matching the destructive API default): every managed node's on-disk data is

@@ -153,8 +153,11 @@ func (r *StoragePoolResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"capacity_alert_pct": schema.Int64Attribute{
-				MarkdownDescription: "Used-capacity percentage (1-100) that fires the capacity alert. " +
-					"Server default is 90.",
+				MarkdownDescription: "Allocated percentage (1-100) at which the pool warns. The server " +
+					"default 90 means the standard levels: a warning at 70% and a critical alert at 85%. " +
+					"With any other value critical stays at 85%, or equals the value when that is higher. " +
+					"Until CloudOps applies such a value for your tenant the standard levels apply, and a value " +
+					"saved before that takes effect when it is changed.",
 				Optional: true,
 				Computed: true,
 			},

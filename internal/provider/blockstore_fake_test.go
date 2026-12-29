@@ -7,6 +7,7 @@ package provider
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -98,10 +99,54 @@ func blockstoreRegisterFake(srv *fake.Server) *blockstoreSnapStore {
 			}
 		},
 		OnRead: func(item fake.Item) {
-			if item["status"] == "creating" {
+			if item["never_ends"] == true {
+				return
+			}
+			fails := item["fail_jobs"] == true
+			switch item["status"] {
+			case "creating":
 				item["status"] = "available"
+			case "attaching":
+				item["status"] = "attached"
+				if fails {
+					item["status"], item["status_message"] = "available", "Attach failed: no such device"
+					item["attached_to_server_id"] = nil
+				}
+			case "detaching":
+				item["status"] = "attached"
+				if fails {
+					item["status_message"] = "Detach failed: the disk is in use"
+					return
+				}
+				item["status"] = "available"
+				for _, k := range []string{"attached_to_server_id", "attachment_device", "export_iqn", "export_portal"} {
+					item[k] = nil
+				}
+				item["transport"] = "local"
+			case "resizing":
+				item["status"] = "available"
+				if fails {
+					item["size_bytes"], item["status_message"] = item["previous_size"], "Resize failed: the pool is full"
+				}
 			}
 		},
+	})
+
+	// The API refuses to delete a volume while a job runs on it.
+	srv.Handle("DELETE /api/block-storage/volumes/{vid}", func(w http.ResponseWriter, r *http.Request) {
+		vid := blockstorePathSeg(r, 4)
+		vol := srv.Get(blockstoreVolumesPath, vid)
+		if vol == nil {
+			blockstoreWriteJSON(w, http.StatusNotFound, map[string]string{"detail": "Volume not found"})
+			return
+		}
+		if s := vol["status"]; s != "available" && s != "error" {
+			blockstoreWriteJSON(w, http.StatusBadRequest, map[string]string{
+				"detail": fmt.Sprintf("Volume is currently %v. Wait for it to finish.", s)})
+			return
+		}
+		srv.Delete(blockstoreVolumesPath, vid)
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	// --- volume actions -----------------------------------------------------
@@ -122,7 +167,7 @@ func blockstoreRegisterFake(srv *fake.Server) *blockstoreSnapStore {
 				"detail": "Volume is not available"})
 			return
 		}
-		vol["status"] = "attached"
+		vol["status"] = "attaching"
 		vol["attached_to_server_id"] = body.TargetVMID
 		vol["attachment_device"] = "vdb"
 		vol["transport"] = "iscsi"
@@ -144,12 +189,7 @@ func blockstoreRegisterFake(srv *fake.Server) *blockstoreSnapStore {
 				"detail": "Volume is not attached"})
 			return
 		}
-		vol["status"] = "available"
-		vol["attached_to_server_id"] = nil
-		vol["attachment_device"] = nil
-		vol["transport"] = "local"
-		vol["export_iqn"] = nil
-		vol["export_portal"] = nil
+		vol["status"] = "detaching"
 		srv.Seed(blockstoreVolumesPath, vol)
 		blockstoreWriteJSON(w, http.StatusOK, vol)
 	})
@@ -171,6 +211,7 @@ func blockstoreRegisterFake(srv *fake.Server) *blockstoreSnapStore {
 				"detail": "Shrinking is not supported"})
 			return
 		}
+		vol["previous_size"], vol["status"] = vol["size_bytes"], "resizing"
 		vol["size_bytes"] = newSize
 		srv.Seed(blockstoreVolumesPath, vol)
 		blockstoreWriteJSON(w, http.StatusOK, vol)

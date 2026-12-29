@@ -91,8 +91,8 @@ func lbCheckUnset(diags *diag.Diagnostics, resourceType, attr string, state, pla
 	if plan.IsNull() && !state.IsNull() {
 		diags.AddError(
 			fmt.Sprintf("Cannot unset %s", attr),
-			fmt.Sprintf("The Cloud-Ops API cannot clear %s.%s back to null — partial updates "+
-				"skip null fields, so the previous value would silently persist. Set an explicit "+
+			fmt.Sprintf("This provider cannot clear %s.%s back to null: it leaves empty fields out of an "+
+				"update, so the previous value would silently persist. Set an explicit "+
 				"value instead, or replace the resource (terraform apply -replace=...).",
 				resourceType, attr),
 		)

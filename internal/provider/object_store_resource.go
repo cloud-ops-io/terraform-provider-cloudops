@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -24,6 +25,7 @@ var (
 	_ resource.Resource                = &ObjectStoreResource{}
 	_ resource.ResourceWithConfigure   = &ObjectStoreResource{}
 	_ resource.ResourceWithImportState = &ObjectStoreResource{}
+	_ resource.ResourceWithModifyPlan  = &ObjectStoreResource{}
 )
 
 func init() { registerResource(NewObjectStoreResource) }
@@ -161,12 +163,12 @@ func (r *ObjectStoreResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"quota_bytes": schema.Int64Attribute{
-				MarkdownDescription: "Storage quota in bytes. The API cannot clear this back to " +
+				MarkdownDescription: "Not available yet: a new value is refused. The API cannot clear this back to " +
 					"null once set — removing it from config is rejected by the provider.",
 				Optional: true,
 			},
 			"capacity_alert_pct": schema.Int64Attribute{
-				MarkdownDescription: "Capacity alert threshold percent (1-100). API default `90`.",
+				MarkdownDescription: "Used-capacity percentage (1-100) from which the store warns; critical comes at 85, or at this value when it is higher. The API default `90` means the standard levels, 70 and 85. While `total_capacity_bytes` is null the store is not measured and no alert comes.",
 				Optional:            true,
 				Computed:            true,
 			},
@@ -207,11 +209,11 @@ func (r *ObjectStoreResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Computed:            true,
 			},
 			"total_capacity_bytes": schema.Int64Attribute{
-				MarkdownDescription: "Raw cluster capacity, filled during provisioning.",
+				MarkdownDescription: "Size of the disks under the store, from server monitoring; null while CloudOps does not measure it, for example because a node is not monitored.",
 				Computed:            true,
 			},
 			"used_bytes": schema.Int64Attribute{
-				MarkdownDescription: "Bytes currently used.",
+				MarkdownDescription: "How much of those disks is in use, all copies and other data on them included; null while not measured.",
 				Computed:            true,
 			},
 			"capacity_alert_fired": schema.BoolAttribute{
@@ -266,9 +268,32 @@ func (r *ObjectStoreResource) Configure(_ context.Context, req resource.Configur
 	r.client = c
 }
 
+func refuseStoreQuota(diags *diag.Diagnostics, plan *ObjectStoreResourceModel, saved types.Int64) {
+	refuseUnappliedObjectSettings(diags,
+		objectSetting{"quota_bytes", plan.QuotaBytes, types.Int64Null(), saved})
+}
+
+// ModifyPlan refuses a new quota before the store is created or changed.
+func (r *ObjectStoreResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return // destroy
+	}
+	var plan ObjectStoreResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	saved := types.Int64Null()
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("quota_bytes"), &saved)...)
+	}
+	if !resp.Diagnostics.HasError() {
+		refuseStoreQuota(&resp.Diagnostics, &plan, saved)
+	}
+}
+
 func (r *ObjectStoreResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan ObjectStoreResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	// Again for a value that was not known while planning: before anything exists.
+	refuseStoreQuota(&resp.Diagnostics, &plan, types.Int64Null())
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -320,7 +345,7 @@ func (r *ObjectStoreResource) Create(ctx context.Context, req resource.CreateReq
 	plan.AdminSecretKey = objectstoreStrPtrOrNull(created.AdminSecretKey)
 	// Persist immediately so a failure below leaves a tracked (tainted)
 	// resource. Apply the response to a COPY — mutating `plan` here would
-	// clobber quota_bytes/capacity_alert_pct before the follow-up PATCH
+	// clobber capacity_alert_pct before the follow-up PATCH
 	// below reads them from the plan.
 	early := plan
 	objectstoreSetStoreState(&early, created)
@@ -329,13 +354,9 @@ func (r *ObjectStoreResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	// quota_bytes / capacity_alert_pct are not accepted on create — follow-up PATCH.
+	// capacity_alert_pct is not accepted on create — follow-up PATCH.
 	upd := client.ObjectStoreUpdate{}
 	patch := false
-	if !plan.QuotaBytes.IsNull() {
-		upd.QuotaBytes = ptr(plan.QuotaBytes.ValueInt64())
-		patch = true
-	}
 	if !plan.CapacityAlertPct.IsUnknown() && !plan.CapacityAlertPct.IsNull() {
 		upd.CapacityAlertPct = ptr(plan.CapacityAlertPct.ValueInt64())
 		patch = true
@@ -343,7 +364,7 @@ func (r *ObjectStoreResource) Create(ctx context.Context, req resource.CreateReq
 	if patch {
 		updated, err := r.client.UpdateObjectStore(ctx, created.ID, upd)
 		if err != nil {
-			resp.Diagnostics.AddError("Failed to set object store quota/alert settings", err.Error())
+			resp.Diagnostics.AddError("Failed to set the object store alert setting", err.Error())
 			return
 		}
 		objectstoreSetStoreState(&plan, updated)

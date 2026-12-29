@@ -53,7 +53,8 @@ func (d *OSImagesDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Lists all OS image catalog entries in the tenant, ordered by display " +
 			"name. The API offers no server-side filtering — narrow the result with Terraform " +
-			"expressions. Note that image `name` is not unique server-side.",
+			"expressions. A tenant may still hold images with the same `name`, made before " +
+			"the API refused duplicates.",
 		Attributes: map[string]schema.Attribute{
 			"images": schema.ListNestedAttribute{
 				MarkdownDescription: "All OS images in the tenant catalog.",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -23,6 +24,7 @@ var (
 	_ resource.Resource                = &ObjectBucketResource{}
 	_ resource.ResourceWithConfigure   = &ObjectBucketResource{}
 	_ resource.ResourceWithImportState = &ObjectBucketResource{}
+	_ resource.ResourceWithModifyPlan  = &ObjectBucketResource{}
 )
 
 func init() { registerResource(NewObjectBucketResource) }
@@ -63,9 +65,9 @@ func (r *ObjectBucketResource) Schema(_ context.Context, _ resource.SchemaReques
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "An S3 bucket inside a `cloudops_object_store`. The parent store must " +
 			"be `active`.\n\n" +
-			"~> `versioning_enabled` and `public_read` are **declarative intent** recorded in " +
-			"the platform's metadata: they are not yet enforced on the SeaweedFS data plane " +
-			"(Phase 1). The bucket is created on the store in the background, so a data-plane " +
+			"~> `versioning_enabled = true`, `public_read = true`, `storage_class = \"cold\"` and " +
+			"`quota_bytes` are **refused by the API** (422): nothing applies them on the object " +
+			"store yet. `encryption_enabled` has no effect: objects are not encrypted at rest. The bucket is created on the store in the background, so a data-plane " +
 			"outage does not fail the create. A destroy DOES need the store: it fails while the " +
 			"bucket holds anything or the store cannot be asked. `lifecycle_rules` ARE applied " +
 			"on the store.",
@@ -87,33 +89,33 @@ func (r *ObjectBucketResource) Schema(_ context.Context, _ resource.SchemaReques
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"versioning_enabled": schema.BoolAttribute{
-				MarkdownDescription: "Object versioning intent. Defaults to `false`.",
+				MarkdownDescription: "Not available yet: `true` is refused. Defaults to `false`.",
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
 			},
 			"encryption_enabled": schema.BoolAttribute{
-				MarkdownDescription: "Encryption at rest. Immutable — changing it forces " +
-					"replacement. Defaults to `true`.",
+				MarkdownDescription: "Has no effect: objects are not encrypted at rest, whatever this " +
+					"says. Changing it forces replacement, so leave it out. Defaults to `true`.",
 				Optional:      true,
 				Computed:      true,
 				Default:       booldefault.StaticBool(true),
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.RequiresReplace()},
 			},
 			"public_read": schema.BoolAttribute{
-				MarkdownDescription: "Anonymous read intent. Defaults to `false`.",
+				MarkdownDescription: "Not available yet: `true` is refused. Defaults to `false`.",
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
 			},
 			"storage_class": schema.StringAttribute{
-				MarkdownDescription: "`standard` or `cold`. Defaults to `standard`.",
+				MarkdownDescription: "`standard`. `cold` is not available yet and is refused. Defaults to `standard`.",
 				Optional:            true,
 				Computed:            true,
 				Default:             stringdefault.StaticString("standard"),
 			},
 			"quota_bytes": schema.Int64Attribute{
-				MarkdownDescription: "Bucket quota in bytes. The API cannot clear this back to " +
+				MarkdownDescription: "Not available yet: a new value is refused. The API cannot clear this back to " +
 					"null once set — removing it from config is rejected by the provider.",
 				Optional: true,
 			},
@@ -173,9 +175,52 @@ func (r *ObjectBucketResource) Configure(_ context.Context, req resource.Configu
 	r.client = c
 }
 
+// refuseBucketSettings: saved is nil for a new bucket.
+func refuseBucketSettings(diags *diag.Diagnostics, plan, saved *ObjectBucketResourceModel) {
+	off := ObjectBucketResourceModel{
+		VersioningEnabled: types.BoolValue(false), PublicRead: types.BoolValue(false),
+		StorageClass: types.StringValue("standard"), QuotaBytes: types.Int64Null(),
+	}
+	if saved == nil {
+		saved = &off
+	}
+	refuseUnappliedObjectSettings(diags,
+		objectSetting{"versioning_enabled", plan.VersioningEnabled, off.VersioningEnabled, saved.VersioningEnabled},
+		objectSetting{"public_read", plan.PublicRead, off.PublicRead, saved.PublicRead},
+		objectSetting{"storage_class", plan.StorageClass, off.StorageClass, saved.StorageClass},
+		objectSetting{"quota_bytes", plan.QuotaBytes, off.QuotaBytes, saved.QuotaBytes})
+}
+
+// ModifyPlan refuses settings nothing applies while planning. The API refuses them on
+// create, which for a replaced bucket is after the old one was destroyed.
+func (r *ObjectBucketResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return // destroy
+	}
+	var plan ObjectBucketResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if req.State.Raw.IsNull() {
+		refuseBucketSettings(&resp.Diagnostics, &plan, nil)
+		return
+	}
+	var state ObjectBucketResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if !resp.Diagnostics.HasError() {
+		refuseBucketSettings(&resp.Diagnostics, &plan, &state)
+	}
+}
+
 func (r *ObjectBucketResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan ObjectBucketResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Again for a value that was not known while planning: before anything exists.
+	refuseBucketSettings(&resp.Diagnostics, &plan, nil)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -187,9 +232,6 @@ func (r *ObjectBucketResource) Create(ctx context.Context, req resource.CreateRe
 		EncryptionEnabled: plan.EncryptionEnabled.ValueBool(),
 		PublicRead:        plan.PublicRead.ValueBool(),
 		StorageClass:      plan.StorageClass.ValueString(),
-	}
-	if !plan.QuotaBytes.IsNull() {
-		in.QuotaBytes = ptr(plan.QuotaBytes.ValueInt64())
 	}
 	if !plan.Tags.IsNull() {
 		tags := map[string]string{}

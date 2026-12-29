@@ -49,6 +49,7 @@ Exactly one of:
 - `backing_ref` (String) ZFS dataset reference (`<pool>/vms/<name>`).
 - `attached_to_server_id` (String) Server the volume is attached to (null when
   detached).
-- `attachment_device` (String) Guest device name assigned on attach (e.g. `vdb`).
+- `attachment_device` (String) The slot asked of the hypervisor (e.g. `vdb`).
+  Do not use it in the server: the guest's `vdb` can be another volume.
 - `transport` (String) Attachment transport (`local` or `iscsi`).
 - `tags` (Map of String) Key/value tags.

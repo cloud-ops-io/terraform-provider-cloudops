@@ -6,7 +6,7 @@ terraform {
   required_providers {
     cloudops = {
       source  = "cloud-ops-io/cloudops"
-      version = "~> 0.4"
+      version = "~> 0.5"
     }
   }
 }
@@ -53,7 +53,7 @@ resource "cloudops_virtual_machine" "worker" {
   name           = "worker-1"
   user           = "ubuntu"
   host_server_id = cloudops_server.db01.id
-  os_image       = "ubuntu-24.04"
+  os_image       = "ubuntu-24.04-server.qcow2"
   ssh_key_id     = cloudops_ssh_key.ops.id
   ipv4           = "10.10.20.41" # or network_id for an auto-allocated address
   vcpus          = 4

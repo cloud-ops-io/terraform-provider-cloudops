@@ -31,8 +31,12 @@ resource "cloudops_volume_attachment" "data" {
 }
 
 output "data_device" {
-  # Guest device the volume shows up as, e.g. "vdb"
-  value = cloudops_volume_attachment.data.attachment_device
+  # The volume's path in the VM. Not attachment_device: the VM's /dev/vdb can be another volume.
+  value = (
+    cloudops_volume_attachment.data.transport == "iscsi"
+    ? "/dev/disk/by-id/virtio-iscsi-${substr(md5(cloudops_volume_attachment.data.export_iqn), 0, 8)}"
+    : "/dev/disk/by-id/virtio-vol-${substr(replace(cloudops_block_volume.data.id, "-", ""), 0, 12)}"
+  )
 }
 ```
 
@@ -47,8 +51,9 @@ output "data_device" {
 ## Attribute Reference
 
 - `id` (String) Synthetic id `<volume_id>:<server_id>`.
-- `attachment_device` (String) Guest device auto-assigned on attach (next free
-  `vdb`..`vdz`).
+- `attachment_device` (String) The slot asked of the hypervisor (next free
+  `vdb`..`vdz`). Do not use it in the server: the guest names its disks in the
+  order they arrive, so its `vdb` can be another volume. See the example.
 - `transport` (String) `local` (volume and server share a host) or `iscsi`
   (cross-host).
 - `export_iqn` (String) iSCSI target IQN (null for `local` transport).
@@ -65,16 +70,15 @@ terraform import cloudops_volume_attachment.data <volume-uuid>:<server-uuid>
 
 ## Caveats
 
-- **Attach is sync-optimistic.** The API flips the volume to `attached` as soon as
-  the host job(s) launch — it does not wait for the guest to actually see the
-  disk. If you provision on the device immediately after apply, be prepared to
-  retry until it appears.
+- **Attach waits for the host.** The resource is created once the host has attached the
+  volume. When that fails, the apply ends with the host's reason and the volume stays
+  detached. The guest can need a moment more until it shows the disk.
 - **iSCSI CHAP credentials are never exposed.** For `iscsi` transport the
   per-attach CHAP credentials are generated server-side, used by the host jobs,
   and **never returned by the API** — they are ephemeral and deliberately not part
   of Terraform state.
-- **Detach is also sync-optimistic** — the disconnect/unexport host jobs are
-  launched best-effort while the API call returns immediately.
+- **Detach waits too**, so the volume and its pool can be destroyed in the same run. When
+  it fails, the volume stays attached and the attachment stays in state.
 - **Out-of-band detaches are handled gracefully.** If the volume was detached (or
   re-attached to a different server) outside Terraform, refresh removes the
   resource from state and the next plan re-creates it. Destroy checks the current

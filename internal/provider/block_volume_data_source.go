@@ -101,8 +101,9 @@ func (d *BlockVolumeDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 				Computed:            true,
 			},
 			"attachment_device": schema.StringAttribute{
-				MarkdownDescription: "Guest device name assigned on attach.",
-				Computed:            true,
+				MarkdownDescription: "The slot asked of the hypervisor (e.g. `vdb`). Do not use it in the server: " +
+					"the guest's `vdb` can be another volume.",
+				Computed: true,
 			},
 			"transport": schema.StringAttribute{
 				MarkdownDescription: "Attachment transport (`local` or `iscsi`).",

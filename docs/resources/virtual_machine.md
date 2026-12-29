@@ -13,11 +13,11 @@ virt-install) and Terraform waits until the VM reports `running` (see
 `create_timeout_minutes`). The injected SSH key is the **sole** credential —
 password auth is disabled in cloud-init.
 
-~> The platform currently has **no power on/off/reboot API** for VMs — power
-control is done through automation job templates. There is also no live
-resize: changing `vcpus`/`ram_mb`/`disk_gb`/`os_image` updates the stored spec
-only and does not touch the running VM until it is re-provisioned outside
-Terraform.
+~> This resource does not start, stop or reboot a VM. Use the REST API for
+that: `POST /api/servers/{id}/power` with the action `start`, `shutdown`,
+`force_stop` or `reboot`. It does not resize a VM either: the API refuses a
+change of `vcpus`/`ram_mb`/`disk_gb`, and changing `os_image` updates the
+stored spec only.
 
 For bare metal use `cloudops_server` instead — reading a server that turns out
 to be bare metal through this resource is an error.
@@ -46,7 +46,7 @@ resource "cloudops_virtual_machine" "app1" {
   name           = "app1"
   user           = "ubuntu"
   host_server_id = cloudops_server.hv1.id
-  os_image       = "ubuntu-24.04-minimal"
+  os_image       = "ubuntu-24.04-server.qcow2"
   ssh_key_id     = cloudops_ssh_key.deploy.id
 
   # IP auto-allocated from the network's range
@@ -89,12 +89,13 @@ output "app1_ip" {
 - `network_id` (String, Optional) Tenant network (`cloudops_network`) to
   attach to. Triggers IP auto-allocation at create (bridge CIDR or Nebula
   overlay).
-- `vcpus` (Number, Optional) Virtual CPUs. Post-create changes update the
-  stored spec only (no live resize).
-- `ram_mb` (Number, Optional) RAM in MB. Post-create changes update the stored
-  spec only (no live resize).
-- `disk_gb` (Number, Optional) Disk in GB. Post-create changes update the
-  stored spec only (no live resize).
+- `vcpus` (Number, Optional) Virtual CPUs; 2 when not set. Fixed at creation:
+  the API refuses a change.
+- `ram_mb` (Number, Optional) RAM in MB; 2048 when not set. Fixed at creation:
+  the API refuses a change.
+- `disk_gb` (Number, Optional) Disk in GB; 20 when not set. Fixed here at
+  creation: the API refuses a change, and growing it is a separate action in
+  the console.
 - `network_bridge` (String, Optional) Host bridge interface name (max 15
   chars). Overridden by `network_id` allocation for bridge networks.
 - `vnc_port` (Number, Optional) VNC port (informational — no console endpoint
@@ -162,10 +163,11 @@ populated by import.
   libvirt domain on the host, then removes the row; the provider polls until
   the VM 404s, up to `delete_timeout_minutes` (default 15). A terminal
   `error`/`failed` status fails the destroy.
-- **No power control, no live resize.** There is no VM power on/off/reboot
-  API, and `vcpus`/`ram_mb`/`disk_gb`/`os_image` updates change the stored
-  spec only — the running VM is unaffected until re-provisioned outside
-  Terraform.
+- **No power control, no live resize.** This resource does not start, stop or
+  reboot a VM (the REST API does, see above). The API refuses a change of
+  `vcpus`/`ram_mb`/`disk_gb`; an `os_image` change updates the stored spec
+  only. Taking a size out of the configuration changes nothing: the VM keeps
+  the one it has.
 - **The SSH key is the only way in.** cloud-init disables password
   authentication; losing the key pair referenced by `ssh_key_id` means losing
   access to the VM.

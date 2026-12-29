@@ -17,7 +17,9 @@ Creating this resource is a two-step orchestration handled by the provider:
    minutes** — tune `deploy_timeout_minutes` accordingly.
 
 Destroying the resource runs the real kubespray teardown (`reset.yml`) and waits for the cluster
-record to disappear, then removes any leftover record.
+record to disappear, then removes any leftover record. A teardown that does not finish keeps the
+record as `failed`; the destroy then stops with that reason instead of waiting out
+`destroy_timeout_minutes`.
 
 ~> All node servers must be at management level `managed` (infra-import trust ladder), otherwise
 the API rejects the create with 403. At least one `control_plane` and one `worker` node are
@@ -72,8 +74,9 @@ data "cloudops_kubernetes_kubeconfig" "prod" {
   apply**, only while the cluster is `running`, and downgrades are rejected by the API.
 - `cni_plugin` (Optional, String, Forces replacement) — `calico` (default), `flannel`, or `cilium`.
 - `container_runtime` (Optional, String, Forces replacement) — Default `containerd`.
-- `kube_proxy_mode` (Optional, String) — `iptables` or `ipvs` (default). Changing triggers an
-  async `cluster.yml` re-run; the provider waits for it to finish.
+- `kube_proxy_mode` (Optional, String) — `iptables` or `ipvs` (default). Chosen when the cluster
+  is created. Do not change it later: a running cluster does not take another mode. Create a new
+  cluster to use the other one.
 - `pod_cidr` (Optional, String, Forces replacement) — Default `10.233.64.0/18`.
 - `service_cidr` (Optional, String, Forces replacement) — Default `10.233.0.0/18`.
 - `dns_domain` (Optional, String, Forces replacement) — Default `cluster.local`.
@@ -81,7 +84,7 @@ data "cloudops_kubernetes_kubeconfig" "prod" {
   Omit the block to accept server defaults. Attributes (all optional):
   - `dashboard` (Bool, default `false`)
   - `helm_enabled` (Bool, default `true`)
-  - `ingress_nginx_enabled` (Bool, default `true`)
+  - `ingress_nginx_enabled` (Bool, default `true`). Where CloudOps offers clusters on Ubuntu 26.04, set it to `false` when a node runs 26.04: the installer for it has no nginx ingress and no dashboard, and refuses a cluster that asks for one
   - `metallb_enabled` (Bool, default `false`)
   - `metallb_ip_range` (String, default `""`) — required when `metallb_enabled` is `true`.
   - `metrics_server_enabled` (Bool, default `true`)

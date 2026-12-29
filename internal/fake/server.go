@@ -112,6 +112,16 @@ func (s *Server) Len(collectionPath string) int {
 	return len(s.store[collectionPath])
 }
 
+// SetAll writes a field of every stored item, past the API: what an earlier
+// provider version, or someone else, left there.
+func (s *Server) SetAll(collectionPath, field string, value any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.store[collectionPath] {
+		item[field] = value
+	}
+}
+
 // Delete removes an item from a collection (no-op if absent). Custom handlers
 // modeling asynchronous deletes — where DELETE leaves the row lingering in a
 // terminal-pending status and a later poll must make it 404 — use this to drop

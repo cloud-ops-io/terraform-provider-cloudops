@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 
 	"github.com/cloud-ops-io/terraform-provider-cloudops/internal/fake"
 )
@@ -67,28 +68,25 @@ func TestAccBlockstoreBlockVolumeResource(t *testing.T) {
 				ImportState:       true,
 				ImportStateVerify: true,
 			},
-			{ // In-place update: grow (resize action) + PATCH metadata + QoS
+			{ // In-place update: grow (resize action) + PATCH metadata
 				Config: blockstoreVolumeConfig(srv, `
   size_gb     = 20
   description = "grown"
   tags        = { env = "test", tier = "gold" }
-  iops_limit  = 500
 `),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("cloudops_block_volume.test", "size_gb", "20"),
 					resource.TestCheckResourceAttr("cloudops_block_volume.test", "size_bytes", "21474836480"),
 					resource.TestCheckResourceAttr("cloudops_block_volume.test", "description", "grown"),
 					resource.TestCheckResourceAttr("cloudops_block_volume.test", "tags.tier", "gold"),
-					resource.TestCheckResourceAttr("cloudops_block_volume.test", "iops_limit", "500"),
 				),
 			},
-			{ // Clear the optional fields again (0-normalization path)
+			{ // Clear the optional fields again
 				Config: blockstoreVolumeConfig(srv, `
   size_gb = 20
 `),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckNoResourceAttr("cloudops_block_volume.test", "description"),
-					resource.TestCheckNoResourceAttr("cloudops_block_volume.test", "iops_limit"),
 					resource.TestCheckNoResourceAttr("cloudops_block_volume.test", "tags.env"),
 					resource.TestCheckResourceAttr("cloudops_block_volume.test", "size_gb", "20"),
 				),
@@ -108,6 +106,60 @@ func TestAccBlockstoreBlockVolumeResource(t *testing.T) {
 	if n := srv.Len(blockstorePoolsPath); n != 0 {
 		t.Fatalf("expected destroy to remove all pools, %d left", n)
 	}
+}
+
+// Nothing applies a speed limit on the host: a new one is refused before anything
+// is created, a value saved earlier may stay in the file, and removing the line
+// removes the value.
+func TestAccBlockstoreBlockVolumeSpeedLimits(t *testing.T) {
+	srv := fake.New()
+	defer srv.Close()
+	blockstoreRegisterFake(srv)
+	refused := regexp.MustCompile(`Volume limits are not applied`)
+	plain := blockstoreVolumeConfig(srv, "size_gb = 10")
+	saved := blockstoreVolumeConfig(srv, "size_gb = 10\n  iops_limit = 500")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: saved, ExpectError: refused},
+			{Config: blockstoreVolumeConfig(srv, "size_gb = 10\n  throughput_limit = 5"), ExpectError: refused},
+			{
+				PreConfig: func() {
+					if n := srv.Len(blockstoreVolumesPath); n != 0 {
+						t.Fatalf("a refused limit left %d volumes behind", n)
+					}
+				},
+				Config: plain,
+			},
+			{Config: saved, ExpectError: refused},
+			{ // The value an earlier version of the provider saved: no change planned.
+				PreConfig: func() { srv.SetAll(blockstoreVolumesPath, "iops_limit", 500.0) },
+				Config:    saved,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{ // Another change beside it still applies.
+				Config: blockstoreVolumeConfig(srv, "size_gb = 11\n  iops_limit = 500"),
+				Check:  resource.TestCheckResourceAttr("cloudops_block_volume.test", "iops_limit", "500"),
+			},
+			{Config: blockstoreVolumeConfig(srv, "size_gb = 11\n  iops_limit = 400"), ExpectError: refused},
+			{ // A replacement is a new volume: refused while the old one still exists.
+				Config:      blockstoreVolumeConfig(srv, "size_gb = 11\n  iops_limit = 500\n  encryption_enabled = true"),
+				ExpectError: refused,
+			},
+			{
+				PreConfig: func() {
+					if n := srv.Len(blockstoreVolumesPath); n != 1 {
+						t.Fatalf("expected the volume to be untouched, found %d", n)
+					}
+				},
+				Config: blockstoreVolumeConfig(srv, "size_gb = 11"),
+				Check:  resource.TestCheckNoResourceAttr("cloudops_block_volume.test", "iops_limit"),
+			},
+		},
+	})
 }
 
 func TestAccBlockstoreBlockVolumeDataSource(t *testing.T) {
